@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "va-sandbox", "runtimeExecutable": "node", "runtimeArgs": ["scripts/sandbox.cjs"], "port": 4788 }
+  ]
+}

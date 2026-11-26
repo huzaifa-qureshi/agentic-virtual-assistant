@@ -1,0 +1,129 @@
+import { useEffect, useState } from 'react';
+import { Check, Copy, FolderOpen, LogOut } from 'lucide-react';
+import { api, type McpInfo } from '../api';
+import { useStore } from '../store';
+import { ACCENTS } from '../theme';
+import { cx } from '../util';
+import { Segmented } from '../components/ui';
+
+function CopyBlock({ label, text }: { label: string; text: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <div className="copyblock">
+      <div className="copyblock-head">
+        <span className="field-label">{label}</span>
+        <button
+          className="btn text small"
+          onClick={async () => {
+            await navigator.clipboard.writeText(text);
+            setDone(true);
+            setTimeout(() => setDone(false), 1500);
+          }}
+        >
+          {done ? <Check size={13} /> : <Copy size={13} />} {done ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+      <pre className="mono">{text}</pre>
+    </div>
+  );
+}
+
+export function Settings() {
+  const s = useStore();
+  const [mcp, setMcp] = useState<McpInfo | null>(null);
+  useEffect(() => {
+    api.mcpInfo().then(setMcp, () => {});
+  }, []);
+
+  return (
+    <div className="stage scroll dotgrid">
+      <div className="page settings-col">
+        <h1 className="display">Settings</h1>
+
+        <section className="card-section">
+          <h3 className="card-title">Appearance</h3>
+          <div className="field-label">Mode</div>
+          <Segmented
+            value={s.settings.themeMode}
+            onChange={(v) => s.saveSettings({ themeMode: v })}
+            options={[
+              { value: 'dark', label: 'Dark' },
+              { value: 'light', label: 'Light' },
+              { value: 'system', label: 'System' },
+            ]}
+          />
+          <div className="field-label" style={{ marginTop: 18 }}>
+            Accent palette
+          </div>
+          <div className="accents">
+            {ACCENTS.map((a) => (
+              <button key={a.hex} className={cx('accent', s.settings.accent === a.hex && 'on')} onClick={() => s.saveSettings({ accent: a.hex })}>
+                <span className="accent-sw" style={{ background: a.hex }} />
+                {a.name}
+              </button>
+            ))}
+            <label className="accent custom">
+              <input type="color" value={s.settings.accent} onChange={(e) => s.saveSettings({ accent: e.target.value })} />
+              Custom
+            </label>
+          </div>
+          <p className="muted small">The whole interface derives its Material 3 color scheme from this accent.</p>
+        </section>
+
+        <section className="card-section">
+          <h3 className="card-title">Workspace</h3>
+          <div className="kv">
+            <span>Name</span>
+            <b>{s.app?.workspace?.name}</b>
+            <span>Folder</span>
+            <span className="mono">{s.app?.workspace?.path}</span>
+          </div>
+          <div className="dialog-actions start">
+            <button className="btn tonal" onClick={() => api.open('workspace').catch((e) => s.toast(e.message, 'error'))}>
+              <FolderOpen size={14} /> Open folder
+            </button>
+            <button
+              className="btn outline"
+              onClick={async () => {
+                await api.closeWorkspace();
+                await s.reloadAll();
+              }}
+            >
+              <LogOut size={14} /> Switch workspace
+            </button>
+          </div>
+        </section>
+
+        <section className="card-section">
+          <h3 className="card-title">Coding agents (MCP)</h3>
+          <p className="muted">
+            Register the Personal VA MCP server once and Claude Code or Codex can find your projects, add and update tasks, read docs and log time. Changes
+            show up here instantly. The server works even when this window is closed.
+          </p>
+          {mcp && (
+            <>
+              {!mcp.scriptExists && <p className="error-text">The MCP script was not found at {mcp.script}. Run "npm run build" first.</p>}
+              <CopyBlock label="Claude Code (run in a terminal)" text={mcp.claude} />
+              <CopyBlock label="Codex CLI" text={mcp.codexCli} />
+              <CopyBlock label="Codex config (~/.codex/config.toml)" text={mcp.codexToml} />
+              <CopyBlock label="Other MCP clients (JSON)" text={mcp.json} />
+              <p className="muted small">
+                Try it: in Claude Code, say “Add a task to my Personal VA for Wednesday: implement shipment tracking”. The agent matches the project from its
+                working directory.
+              </p>
+            </>
+          )}
+        </section>
+
+        <section className="card-section">
+          <h3 className="card-title">Install</h3>
+          <p className="muted small">
+            {s.app?.desktop
+              ? 'You are using the desktop app. The same workspace is also available in Chrome at http://localhost:4777 while the app runs, and can be installed from there as a PWA.'
+              : 'In Chrome, use the install icon in the address bar to add Personal VA as an app. The desktop build bundles this runtime so nothing needs starting by hand.'}
+          </p>
+        </section>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,718 @@
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import {
+  PRIORITIES,
+  PROJECT_STATUSES,
+  TASK_STATUSES,
+  type ActiveTimer,
+  type DailyPlan,
+  type DocInfo,
+  type Priority,
+  type Project,
+  type ProjectLink,
+  type Task,
+  type TaskInput,
+  type TaskPatch,
+  type TaskStatus,
+  type TimeEntry,
+  type WorkspaceSettings,
+} from './types';
+import { exists, listDir, parseMd, readCached, shortId, slugify, stringifyMd, withLock, writeFileAtomic } from './fsutil';
+import { isDateKey, nowIso, resolveDate, toDateKey } from './dates';
+import { buildDailyPlan } from './daily';
+import { AGENTS_MD, README_MD } from './templates';
+
+export const WORKSPACE_VERSION = 1;
+
+export const PROJECT_COLORS = ['#4F8EF7', '#F2994A', '#3DBE7A', '#F2C94C', '#2EC4B6', '#B67DF2', '#EB5757', '#E36DA6'];
+
+export interface WorkspaceInfo {
+  name: string;
+  path: string;
+  version: number;
+  createdAt: string;
+}
+
+export interface TaskFilter {
+  projectId?: string;
+  status?: TaskStatus | TaskStatus[];
+  plannedDate?: string;
+  includeDone?: boolean;
+  search?: string;
+}
+
+const DEFAULT_SETTINGS: WorkspaceSettings = { themeMode: 'dark', accent: '#7C8CF8' };
+
+export class Workspace {
+  readonly root: string;
+
+  constructor(root: string) {
+    this.root = path.resolve(root);
+  }
+
+  // ---------- layout ----------
+  get vaDir() {
+    return path.join(this.root, '.va');
+  }
+  get projectsDir() {
+    return path.join(this.root, 'projects');
+  }
+  get timeDir() {
+    return path.join(this.root, 'time');
+  }
+  private projectDir(id: string) {
+    return path.join(this.projectsDir, id);
+  }
+  private projectFile(id: string) {
+    return path.join(this.projectDir(id), 'project.md');
+  }
+  private tasksDir(projectId: string) {
+    return path.join(this.projectDir(projectId), 'tasks');
+  }
+  private docsDir(projectId: string) {
+    return path.join(this.projectDir(projectId), 'docs');
+  }
+  private lock<T>(fn: () => Promise<T>) {
+    return withLock(path.join(this.vaDir, 'lock'), fn);
+  }
+
+  static async isWorkspace(root: string): Promise<boolean> {
+    return exists(path.join(root, '.va', 'workspace.json'));
+  }
+
+  /** Create the folder structure (idempotent; never overwrites user data). */
+  static async init(root: string, name?: string): Promise<Workspace> {
+    const ws = new Workspace(root);
+    await fsp.mkdir(ws.vaDir, { recursive: true });
+    await fsp.mkdir(ws.projectsDir, { recursive: true });
+    await fsp.mkdir(ws.timeDir, { recursive: true });
+    const metaFile = path.join(ws.vaDir, 'workspace.json');
+    if (!(await exists(metaFile))) {
+      const info = {
+        name: name?.trim() || path.basename(ws.root) || 'Workspace',
+        version: WORKSPACE_VERSION,
+        createdAt: nowIso(),
+      };
+      await writeFileAtomic(metaFile, JSON.stringify(info, null, 2));
+    }
+    for (const [file, content] of [
+      ['README.md', README_MD],
+      ['AGENTS.md', AGENTS_MD],
+      ['CLAUDE.md', '@AGENTS.md\n'],
+    ] as const) {
+      const p = path.join(ws.root, file);
+      if (!(await exists(p))) await fsp.writeFile(p, content, 'utf8');
+    }
+    const settingsFile = path.join(ws.vaDir, 'settings.json');
+    if (!(await exists(settingsFile))) await writeFileAtomic(settingsFile, JSON.stringify(DEFAULT_SETTINGS, null, 2));
+    return ws;
+  }
+
+  async info(): Promise<WorkspaceInfo> {
+    const meta = JSON.parse(await fsp.readFile(path.join(this.vaDir, 'workspace.json'), 'utf8'));
+    return { name: meta.name, version: meta.version, createdAt: meta.createdAt, path: this.root };
+  }
+
+  async getSettings(): Promise<WorkspaceSettings> {
+    try {
+      const s = JSON.parse(await fsp.readFile(path.join(this.vaDir, 'settings.json'), 'utf8'));
+      return { ...DEFAULT_SETTINGS, ...s };
+    } catch {
+      return { ...DEFAULT_SETTINGS };
+    }
+  }
+
+  async saveSettings(patch: Partial<WorkspaceSettings>): Promise<WorkspaceSettings> {
+    const next = { ...(await this.getSettings()), ...patch };
+    await writeFileAtomic(path.join(this.vaDir, 'settings.json'), JSON.stringify(next, null, 2));
+    return next;
+  }
+
+  // ---------- projects ----------
+  async listProjects(): Promise<Project[]> {
+    const out: Project[] = [];
+    for (const ent of await listDir(this.projectsDir)) {
+      if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+      const p = await this.readProject(ent.name);
+      if (p) out.push(p);
+    }
+    return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  private async readProject(id: string): Promise<Project | null> {
+    const file = this.projectFile(id);
+    try {
+      return await readCached(file, (text) => normalizeProject(id, parseMd(text)));
+    } catch (err: any) {
+      if (err?.code === 'ENOENT') return null;
+      return null; // unreadable file: skip rather than crash the whole list
+    }
+  }
+
+  /** Find a project by id, key or name (case-insensitive). */
+  async getProject(ref: string): Promise<Project | null> {
+    if (!ref) return null;
+    const direct = await this.readProject(ref);
+    if (direct) return direct;
+    const q = ref.trim().toLowerCase();
+    const all = await this.listProjects();
+    return (
+      all.find((p) => p.id === q || p.key.toLowerCase() === q || p.name.toLowerCase() === q) ??
+      all.find((p) => p.id === slugify(q)) ??
+      null
+    );
+  }
+
+  async requireProject(ref: string): Promise<Project> {
+    const p = await this.getProject(ref);
+    if (!p) {
+      const names = (await this.listProjects()).map((x) => `${x.name} (${x.id})`).join(', ');
+      throw new Error(`No project matches "${ref}". Known projects: ${names || 'none yet'}.`);
+    }
+    return p;
+  }
+
+  /**
+   * Rank projects against a free-text query and/or a working directory.
+   * A cwd inside a project's codebase or linked folder is the strongest signal.
+   */
+  async findProjects(query?: string, cwd?: string): Promise<Array<{ project: Project; score: number; reason: string }>> {
+    const all = await this.listProjects();
+    const q = (query ?? '').trim().toLowerCase();
+    const normCwd = cwd ? normPath(cwd) : '';
+    const results: Array<{ project: Project; score: number; reason: string }> = [];
+    for (const p of all) {
+      let score = 0;
+      let reason = '';
+      if (normCwd) {
+        const roots = [p.codebasePath, ...p.links.filter((l) => l.kind !== 'url').map((l) => l.target)].filter(Boolean) as string[];
+        for (const r of roots) {
+          const nr = normPath(r);
+          if (normCwd === nr || normCwd.startsWith(nr + '/')) {
+            score = Math.max(score, 100);
+            reason = `working directory is inside ${r}`;
+          }
+        }
+      }
+      if (q) {
+        const name = p.name.toLowerCase();
+        if (name === q || p.id === q || p.key.toLowerCase() === q) {
+          score = Math.max(score, 90);
+          reason ||= 'exact name';
+        } else if (name.includes(q) || p.id.includes(slugify(q))) {
+          score = Math.max(score, 70);
+          reason ||= 'name contains query';
+        } else if (q.includes(name)) {
+          score = Math.max(score, 60);
+          reason ||= 'query mentions project name';
+        } else {
+          const words = q.split(/\W+/).filter((w) => w.length > 2);
+          const hits = words.filter((w) => name.includes(w) || p.summary.toLowerCase().includes(w)).length;
+          if (hits) {
+            score = Math.max(score, 20 + hits * 10);
+            reason ||= 'partial match';
+          }
+        }
+      }
+      if (score > 0 || (!q && !normCwd)) results.push({ project: p, score, reason });
+    }
+    return results.sort((a, b) => b.score - a.score);
+  }
+
+  async createProject(input: {
+    name: string;
+    summary?: string;
+    notes?: string;
+    color?: string;
+    codebasePath?: string | null;
+    links?: ProjectLink[];
+    key?: string;
+  }): Promise<Project> {
+    const name = input.name?.trim();
+    if (!name) throw new Error('Project name is required.');
+    return this.lock(async () => {
+      const existing = await this.listProjects();
+      let id = slugify(name);
+      for (let i = 2; existing.some((p) => p.id === id); i++) id = `${slugify(name)}-${i}`;
+      const key = uniqueKey(input.key || makeKey(name), existing.map((p) => p.key));
+      const now = nowIso();
+      const project: Project = {
+        id,
+        key,
+        name,
+        summary: input.summary?.trim() ?? '',
+        notes: input.notes ?? '',
+        color: input.color || PROJECT_COLORS[existing.length % PROJECT_COLORS.length],
+        status: 'active',
+        codebasePath: input.codebasePath?.trim() || null,
+        links: (input.links ?? []).map(normalizeLink).filter(Boolean) as ProjectLink[],
+        claudeSessionId: null,
+        canvas: {},
+        nextTaskNumber: 1,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await fsp.mkdir(this.tasksDir(id), { recursive: true });
+      await fsp.mkdir(this.docsDir(id), { recursive: true });
+      await this.writeProject(project);
+      return project;
+    });
+  }
+
+  async updateProject(ref: string, patch: Partial<Omit<Project, 'id' | 'createdAt'>>): Promise<Project> {
+    return this.lock(async () => {
+      const cur = await this.requireProject(ref);
+      const next: Project = { ...cur };
+      if (patch.name !== undefined) next.name = String(patch.name).trim() || cur.name;
+      if (patch.summary !== undefined) next.summary = String(patch.summary);
+      if (patch.notes !== undefined) next.notes = String(patch.notes);
+      if (patch.color !== undefined) next.color = String(patch.color);
+      if (patch.status !== undefined && PROJECT_STATUSES.includes(patch.status)) next.status = patch.status;
+      if (patch.codebasePath !== undefined) next.codebasePath = patch.codebasePath ? String(patch.codebasePath).trim() : null;
+      if (patch.links !== undefined) next.links = (patch.links ?? []).map(normalizeLink).filter(Boolean) as ProjectLink[];
+      if (patch.claudeSessionId !== undefined) next.claudeSessionId = patch.claudeSessionId || null;
+      if (patch.canvas !== undefined) next.canvas = { ...cur.canvas, ...patch.canvas };
+      if (patch.key !== undefined && patch.key) next.key = String(patch.key).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || cur.key;
+      next.updatedAt = nowIso();
+      await this.writeProject(next);
+      return next;
+    });
+  }
+
+  private async writeProject(p: Project) {
+    const { notes, id: _id, ...data } = p;
+    await writeFileAtomic(this.projectFile(p.id), stringifyMd({ id: p.id, ...data }, notes));
+  }
+
+  // ---------- tasks ----------
+  async listTasks(filter: TaskFilter = {}): Promise<Task[]> {
+    const projects = filter.projectId ? [await this.requireProject(filter.projectId)] : await this.listProjects();
+    const statuses = filter.status ? (Array.isArray(filter.status) ? filter.status : [filter.status]) : null;
+    const search = filter.search?.trim().toLowerCase();
+    const out: Task[] = [];
+    for (const p of projects) {
+      for (const ent of await listDir(this.tasksDir(p.id))) {
+        if (!ent.isFile() || !ent.name.endsWith('.md')) continue;
+        const t = await this.readTaskFile(path.join(this.tasksDir(p.id), ent.name), p.id);
+        if (!t) continue;
+        if (statuses && !statuses.includes(t.status)) continue;
+        if (filter.includeDone === false && t.status === 'done') continue;
+        if (filter.plannedDate && t.plannedDate !== filter.plannedDate) continue;
+        if (search && !`${t.id} ${t.title} ${t.description} ${t.tags.join(' ')}`.toLowerCase().includes(search)) continue;
+        out.push(t);
+      }
+    }
+    return out.sort((a, b) => a.order - b.order);
+  }
+
+  private async readTaskFile(file: string, projectId: string): Promise<Task | null> {
+    try {
+      return await readCached(file, (text) => normalizeTask(path.basename(file, '.md'), projectId, parseMd(text)));
+    } catch {
+      return null;
+    }
+  }
+
+  private async locateTask(id: string): Promise<{ file: string; projectId: string } | null> {
+    const fileName = `${id.trim().toUpperCase()}.md`;
+    for (const ent of await listDir(this.projectsDir)) {
+      if (!ent.isDirectory()) continue;
+      const file = path.join(this.tasksDir(ent.name), fileName);
+      if (await exists(file)) return { file, projectId: ent.name };
+    }
+    return null;
+  }
+
+  async getTask(id: string): Promise<Task | null> {
+    const loc = await this.locateTask(id);
+    return loc ? this.readTaskFile(loc.file, loc.projectId) : null;
+  }
+
+  async createTask(input: TaskInput, opts: { dedupe?: boolean } = {}): Promise<{ task: Task; duplicate: boolean }> {
+    const title = input.title?.trim();
+    if (!title) throw new Error('Task title is required.');
+    return this.lock(async () => {
+      const project = await this.requireProject(input.projectId);
+      if (opts.dedupe) {
+        const norm = normTitle(title);
+        const dup = (await this.listTasks({ projectId: project.id })).find((t) => t.status !== 'done' && normTitle(t.title) === norm);
+        if (dup) return { task: dup, duplicate: true };
+      }
+      // Find a free number even if files were added by hand.
+      let n = project.nextTaskNumber;
+      while (await exists(path.join(this.tasksDir(project.id), `${project.key}-${n}.md`))) n++;
+      const now = nowIso();
+      const status = asStatus(input.status) ?? 'todo';
+      const task: Task = {
+        id: `${project.key}-${n}`,
+        projectId: project.id,
+        title,
+        description: input.description ?? '',
+        status,
+        priority: asPriority(input.priority) ?? 'none',
+        plannedDate: resolveDate(input.plannedDate ?? null),
+        deadline: resolveDate(input.deadline ?? null),
+        tags: (input.tags ?? []).map(String),
+        order: Date.now(),
+        estimateMinutes: input.estimateMinutes ?? null,
+        createdBy: input.createdBy || 'user',
+        createdAt: now,
+        updatedAt: now,
+        completedAt: status === 'done' ? now : null,
+      };
+      await this.writeTask(task);
+      await this.writeProject({ ...project, nextTaskNumber: n + 1, updatedAt: project.updatedAt });
+      return { task, duplicate: false };
+    });
+  }
+
+  async updateTask(id: string, patch: TaskPatch): Promise<Task> {
+    return this.lock(async () => {
+      const loc = await this.locateTask(id);
+      if (!loc) throw new Error(`Task ${id} not found.`);
+      const cur = await this.readTaskFile(loc.file, loc.projectId);
+      if (!cur) throw new Error(`Task ${id} could not be read.`);
+      const next: Task = { ...cur };
+      if (patch.title !== undefined) next.title = String(patch.title).trim() || cur.title;
+      if (patch.description !== undefined) next.description = String(patch.description ?? '');
+      if (patch.status !== undefined) {
+        const s = asStatus(patch.status);
+        if (!s) throw new Error(`Unknown status "${patch.status}". Use one of: ${TASK_STATUSES.join(', ')}.`);
+        next.status = s;
+      }
+      if (patch.priority !== undefined) {
+        const p = asPriority(patch.priority);
+        if (!p) throw new Error(`Unknown priority "${patch.priority}". Use one of: ${PRIORITIES.join(', ')}.`);
+        next.priority = p;
+      }
+      if (patch.plannedDate !== undefined) next.plannedDate = resolveDate(patch.plannedDate);
+      if (patch.deadline !== undefined) next.deadline = resolveDate(patch.deadline);
+      if (patch.tags !== undefined) next.tags = (patch.tags ?? []).map(String);
+      if (patch.order !== undefined && Number.isFinite(patch.order)) next.order = Number(patch.order);
+      if (patch.estimateMinutes !== undefined) next.estimateMinutes = patch.estimateMinutes ?? null;
+      if (next.status === 'done' && cur.status !== 'done') next.completedAt = nowIso();
+      if (next.status !== 'done') next.completedAt = null;
+      next.updatedAt = nowIso();
+
+      if (patch.projectId !== undefined && patch.projectId !== cur.projectId) {
+        const target = await this.requireProject(patch.projectId);
+        next.projectId = target.id;
+        await this.writeTask(next);
+        await fsp.rm(loc.file, { force: true });
+      } else {
+        await this.writeTask(next);
+      }
+      return next;
+    });
+  }
+
+  /** Moves the task file to .va/trash (recoverable). */
+  async deleteTask(id: string): Promise<void> {
+    await this.lock(async () => {
+      const loc = await this.locateTask(id);
+      if (!loc) throw new Error(`Task ${id} not found.`);
+      const trash = path.join(this.vaDir, 'trash', 'tasks');
+      await fsp.mkdir(trash, { recursive: true });
+      await fsp.rename(loc.file, path.join(trash, `${path.basename(loc.file, '.md')}.${Date.now()}.md`));
+    });
+  }
+
+  private async writeTask(t: Task) {
+    const { description, projectId: _p, ...data } = t;
+    await writeFileAtomic(path.join(this.tasksDir(t.projectId), `${t.id}.md`), stringifyMd(data, description));
+  }
+
+  async dailyPlan(date?: string): Promise<DailyPlan> {
+    const d = resolveDate(date ?? 'today') ?? toDateKey();
+    return buildDailyPlan(await this.listTasks(), d);
+  }
+
+  // ---------- docs ----------
+  async listDocs(projectRef: string): Promise<DocInfo[]> {
+    const p = await this.requireProject(projectRef);
+    const out: DocInfo[] = [];
+    for (const ent of await listDir(this.docsDir(p.id))) {
+      if (!ent.isFile() || !/\.(md|txt)$/i.test(ent.name)) continue;
+      const file = path.join(this.docsDir(p.id), ent.name);
+      const st = await fsp.stat(file);
+      const head = (await fsp.readFile(file, 'utf8')).slice(0, 2000);
+      const h1 = head.match(/^#\s+(.+)$/m)?.[1]?.trim();
+      out.push({ name: ent.name, title: h1 || ent.name.replace(/\.(md|txt)$/i, ''), size: st.size, updatedAt: st.mtime.toISOString() });
+    }
+    return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  async readDoc(projectRef: string, name: string): Promise<string> {
+    const p = await this.requireProject(projectRef);
+    return fsp.readFile(path.join(this.docsDir(p.id), safeDocName(name)), 'utf8');
+  }
+
+  async writeDoc(projectRef: string, name: string, content: string): Promise<DocInfo> {
+    const p = await this.requireProject(projectRef);
+    const file = safeDocName(name);
+    await writeFileAtomic(path.join(this.docsDir(p.id), file), content);
+    return (await this.listDocs(p.id)).find((d) => d.name === file)!;
+  }
+
+  async deleteDoc(projectRef: string, name: string): Promise<void> {
+    const p = await this.requireProject(projectRef);
+    const trash = path.join(this.vaDir, 'trash', 'docs', p.id);
+    await fsp.mkdir(trash, { recursive: true });
+    const file = safeDocName(name);
+    await fsp.rename(path.join(this.docsDir(p.id), file), path.join(trash, `${Date.now()}-${file}`));
+  }
+
+  // ---------- time ----------
+  private monthFile(iso: string) {
+    const d = new Date(iso);
+    return path.join(this.timeDir, `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}.jsonl`);
+  }
+
+  /** Entries whose start falls on a local date in [from, to] (inclusive). */
+  async listEntries(from?: string, to?: string): Promise<TimeEntry[]> {
+    const out: TimeEntry[] = [];
+    for (const ent of await listDir(this.timeDir)) {
+      const m = ent.name.match(/^(\d{4})-(\d{2})\.jsonl$/);
+      if (!m) continue;
+      const monthStart = `${m[1]}-${m[2]}-01`;
+      const monthEnd = `${m[1]}-${m[2]}-31`;
+      if (from && monthEnd < from) continue;
+      if (to && monthStart > to) continue;
+      const entries = await readCached(path.join(this.timeDir, ent.name), parseJsonl);
+      for (const e of entries) {
+        const day = toDateKey(new Date(e.start));
+        if (from && day < from) continue;
+        if (to && day > to) continue;
+        out.push(e);
+      }
+    }
+    return out.sort((a, b) => a.start.localeCompare(b.start));
+  }
+
+  async addEntry(input: Omit<TimeEntry, 'id' | 'note' | 'source' | 'taskId'> & Partial<TimeEntry>): Promise<TimeEntry> {
+    const project = await this.requireProject(input.projectId);
+    const start = new Date(input.start);
+    const end = new Date(input.end);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end <= start) throw new Error('A time entry needs a start before its end.');
+    const entry: TimeEntry = {
+      id: shortId('e_'),
+      projectId: project.id,
+      taskId: input.taskId || null,
+      start: start.toISOString(),
+      end: end.toISOString(),
+      note: input.note ?? '',
+      source: input.source ?? 'manual',
+    };
+    await this.lock(async () => {
+      await fsp.mkdir(this.timeDir, { recursive: true });
+      await fsp.appendFile(this.monthFile(entry.start), JSON.stringify(entry) + '\n', 'utf8');
+    });
+    return entry;
+  }
+
+  async deleteEntry(id: string): Promise<void> {
+    await this.lock(async () => {
+      for (const ent of await listDir(this.timeDir)) {
+        if (!ent.name.endsWith('.jsonl')) continue;
+        const file = path.join(this.timeDir, ent.name);
+        const entries = parseJsonl(await fsp.readFile(file, 'utf8'));
+        if (!entries.some((e) => e.id === id)) continue;
+        await writeFileAtomic(file, entries.filter((e) => e.id !== id).map((e) => JSON.stringify(e)).join('\n') + '\n');
+        return;
+      }
+      throw new Error(`Time entry ${id} not found.`);
+    });
+  }
+
+  private get timerFile() {
+    return path.join(this.timeDir, 'active.json');
+  }
+
+  async getTimer(): Promise<ActiveTimer | null> {
+    try {
+      return JSON.parse(await fsp.readFile(this.timerFile, 'utf8')) as ActiveTimer;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Starts a timer; any running timer is stopped and saved first. */
+  async startTimer(input: { projectId: string; taskId?: string | null; note?: string; source?: string }): Promise<ActiveTimer> {
+    const project = await this.requireProject(input.projectId);
+    let taskId: string | null = null;
+    if (input.taskId) {
+      const t = await this.getTask(input.taskId);
+      if (!t) throw new Error(`Task ${input.taskId} not found.`);
+      taskId = t.id;
+    }
+    await this.stopTimer(input.source);
+    const now = nowIso();
+    const timer: ActiveTimer = { projectId: project.id, taskId, note: input.note ?? '', running: true, segmentStart: now, accumulatedMs: 0, startedAt: now };
+    await writeFileAtomic(this.timerFile, JSON.stringify(timer, null, 2));
+    return timer;
+  }
+
+  async pauseTimer(source = 'timer'): Promise<ActiveTimer | null> {
+    const t = await this.getTimer();
+    if (!t || !t.running || !t.segmentStart) return t;
+    const now = new Date();
+    await this.saveSegment(t, now, source);
+    const next: ActiveTimer = { ...t, running: false, segmentStart: null, accumulatedMs: t.accumulatedMs + (now.getTime() - new Date(t.segmentStart).getTime()) };
+    await writeFileAtomic(this.timerFile, JSON.stringify(next, null, 2));
+    return next;
+  }
+
+  async resumeTimer(): Promise<ActiveTimer | null> {
+    const t = await this.getTimer();
+    if (!t || t.running) return t;
+    const next: ActiveTimer = { ...t, running: true, segmentStart: nowIso() };
+    await writeFileAtomic(this.timerFile, JSON.stringify(next, null, 2));
+    return next;
+  }
+
+  async stopTimer(source = 'timer'): Promise<{ totalMs: number; timer: ActiveTimer } | null> {
+    const t = await this.getTimer();
+    if (!t) return null;
+    let total = t.accumulatedMs;
+    if (t.running && t.segmentStart) {
+      const now = new Date();
+      await this.saveSegment(t, now, source);
+      total += now.getTime() - new Date(t.segmentStart).getTime();
+    }
+    await fsp.rm(this.timerFile, { force: true });
+    return { totalMs: total, timer: t };
+  }
+
+  private async saveSegment(t: ActiveTimer, end: Date, source: string) {
+    if (!t.segmentStart) return;
+    if (end.getTime() - new Date(t.segmentStart).getTime() < 1000) return;
+    try {
+      await this.addEntry({ projectId: t.projectId, taskId: t.taskId, start: t.segmentStart, end: end.toISOString(), note: t.note, source });
+    } catch {
+      // Project was removed while the timer ran: nothing sensible to attach the time to.
+    }
+  }
+}
+
+// ---------- normalization ----------
+
+function normalizeProject(id: string, doc: { data: any; body: string }): Project {
+  const d = doc.data ?? {};
+  return {
+    id,
+    key: typeof d.key === 'string' && d.key ? d.key.toUpperCase() : makeKey(d.name ?? id),
+    name: typeof d.name === 'string' && d.name ? d.name : id,
+    summary: typeof d.summary === 'string' ? d.summary : '',
+    notes: doc.body ?? '',
+    color: typeof d.color === 'string' ? d.color : PROJECT_COLORS[0],
+    status: PROJECT_STATUSES.includes(d.status) ? d.status : 'active',
+    codebasePath: typeof d.codebasePath === 'string' && d.codebasePath ? d.codebasePath : null,
+    links: Array.isArray(d.links) ? (d.links.map(normalizeLink).filter(Boolean) as ProjectLink[]) : [],
+    claudeSessionId: typeof d.claudeSessionId === 'string' && d.claudeSessionId ? d.claudeSessionId : null,
+    canvas: d.canvas && typeof d.canvas === 'object' ? d.canvas : {},
+    nextTaskNumber: Number.isInteger(d.nextTaskNumber) && d.nextTaskNumber > 0 ? d.nextTaskNumber : 1,
+    createdAt: str(d.createdAt) ?? new Date(0).toISOString(),
+    updatedAt: str(d.updatedAt) ?? str(d.createdAt) ?? new Date(0).toISOString(),
+  };
+}
+
+function normalizeTask(id: string, projectId: string, doc: { data: any; body: string }): Task {
+  const d = doc.data ?? {};
+  return {
+    id: id.toUpperCase(),
+    projectId,
+    title: typeof d.title === 'string' && d.title ? d.title : id,
+    description: doc.body ?? '',
+    status: asStatus(d.status) ?? 'todo',
+    priority: asPriority(d.priority) ?? 'none',
+    plannedDate: dateField(d.plannedDate),
+    deadline: dateField(d.deadline),
+    tags: Array.isArray(d.tags) ? d.tags.map(String) : [],
+    order: Number.isFinite(d.order) ? Number(d.order) : 0,
+    estimateMinutes: Number.isFinite(d.estimateMinutes) ? Number(d.estimateMinutes) : null,
+    createdBy: typeof d.createdBy === 'string' ? d.createdBy : 'user',
+    createdAt: str(d.createdAt) ?? new Date(0).toISOString(),
+    updatedAt: str(d.updatedAt) ?? str(d.createdAt) ?? new Date(0).toISOString(),
+    completedAt: str(d.completedAt) ?? null,
+  };
+}
+
+function normalizeLink(l: any): ProjectLink | null {
+  if (!l || typeof l !== 'object' || !l.target) return null;
+  const target = String(l.target).trim();
+  const kind = l.kind === 'url' || /^https?:\/\//i.test(target) ? 'url' : l.kind === 'file' ? 'file' : 'folder';
+  return { id: String(l.id || shortId('l_')), label: String(l.label || path.basename(target) || target), target, kind };
+}
+
+function str(v: unknown): string | undefined {
+  if (v instanceof Date) return v.toISOString();
+  return typeof v === 'string' && v ? v : undefined;
+}
+
+function dateField(v: unknown): string | null {
+  if (v instanceof Date) return v.toISOString().slice(0, 10); // YAML parses bare dates as UTC
+  if (isDateKey(v)) return v as string;
+  if (typeof v === 'string' && v) {
+    try {
+      return resolveDate(v);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function asStatus(v: unknown): TaskStatus | null {
+  if (typeof v !== 'string') return null;
+  const s = v.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const alias: Record<string, TaskStatus> = { 'to_do': 'todo', open: 'todo', doing: 'in_progress', inprogress: 'in_progress', progress: 'in_progress', wip: 'in_progress', complete: 'done', completed: 'done', finished: 'done', later: 'backlog', someday: 'backlog' };
+  const r = (TASK_STATUSES as readonly string[]).includes(s) ? (s as TaskStatus) : alias[s];
+  return r ?? null;
+}
+
+export function asPriority(v: unknown): Priority | null {
+  if (typeof v !== 'string') return null;
+  const s = v.trim().toLowerCase();
+  const alias: Record<string, Priority> = { p0: 'urgent', p1: 'high', p2: 'medium', p3: 'low', critical: 'urgent', normal: 'medium', med: 'medium' };
+  return (PRIORITIES as readonly string[]).includes(s) ? (s as Priority) : (alias[s] ?? null);
+}
+
+function makeKey(name: string): string {
+  const words = name.toUpperCase().replace(/[^A-Z0-9 ]/g, ' ').split(/\s+/).filter(Boolean);
+  if (words.length >= 2) return words.slice(0, 3).map((w) => w[0]).join('');
+  return (words[0] ?? 'PRJ').slice(0, 3);
+}
+
+function uniqueKey(base: string, taken: string[]): string {
+  const b = base.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'PRJ';
+  if (!taken.includes(b)) return b;
+  for (let i = 2; ; i++) if (!taken.includes(`${b}${i}`)) return `${b}${i}`;
+}
+
+function normTitle(s: string) {
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function normPath(p: string) {
+  return path.resolve(p).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+function safeDocName(name: string): string {
+  const base = path.basename(String(name)).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').trim();
+  if (!base || base === '.' || base === '..') throw new Error('Invalid document name.');
+  return /\.(md|txt)$/i.test(base) ? base : `${base}.md`;
+}
+
+function parseJsonl(text: string): TimeEntry[] {
+  const out: TimeEntry[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const e = JSON.parse(line);
+      if (e && e.id && e.start && e.end && e.projectId) out.push({ taskId: null, note: '', source: 'manual', ...e });
+    } catch {
+      /* skip malformed line */
+    }
+  }
+  return out;
+}
