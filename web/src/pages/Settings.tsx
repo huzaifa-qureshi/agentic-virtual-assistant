@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, FolderOpen, LogOut } from 'lucide-react';
-import { api, type McpInfo } from '../api';
+import { Check, ChevronRight, Copy, FolderOpen, LogOut, Plug } from 'lucide-react';
+import { api, type McpClientStatus, type McpInfo } from '../api';
 import { useStore } from '../store';
 import { ACCENTS } from '../theme';
 import { cx } from '../util';
@@ -24,6 +24,48 @@ function CopyBlock({ label, text }: { label: string; text: string }) {
         </button>
       </div>
       <pre className="mono">{text}</pre>
+    </div>
+  );
+}
+
+function AgentRow({ client, onDone }: { client: McpClientStatus; onDone: (c: McpClientStatus) => void }) {
+  const { toast } = useStore();
+  const [busy, setBusy] = useState(false);
+  const state =
+    client.registration === 'current'
+      ? { text: 'Connected', tone: 'ok' }
+      : client.registration === 'other'
+        ? { text: 'Points to another install', tone: 'warn' }
+        : client.installed
+          ? { text: 'Not connected', tone: 'off' }
+          : { text: 'Not installed on this computer', tone: 'off' };
+  return (
+    <div className="agent-row">
+      <span className={cx('agent-dot', state.tone)} />
+      <div className="agent-text">
+        <strong>{client.name}</strong>
+        <span className="muted small">{state.text}</span>
+      </div>
+      {client.installed && client.registration !== 'current' && (
+        <button
+          className="btn tonal small"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              const c = await api.mcpRegister(client.id);
+              onDone(c);
+              toast(`${client.name} is connected. Start a new ${client.name} session to use it.`);
+            } catch (e) {
+              toast(e instanceof Error ? e.message : String(e), 'error');
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <Plug size={13} /> {busy ? 'Connecting…' : client.registration === 'other' ? 'Reconnect' : 'Connect'}
+        </button>
+      )}
     </div>
   );
 }
@@ -103,14 +145,24 @@ export function Settings() {
           {mcp && (
             <>
               {!mcp.scriptExists && <p className="error-text">The MCP script was not found at {mcp.script}. Run "npm run build" first.</p>}
-              <CopyBlock label="Claude Code (run in a terminal)" text={mcp.claude} />
-              <CopyBlock label="Codex CLI" text={mcp.codexCli} />
-              <CopyBlock label="Codex config (~/.codex/config.toml)" text={mcp.codexToml} />
-              <CopyBlock label="Other MCP clients (JSON)" text={mcp.json} />
+              <div className="agent-list">
+                {mcp.clients.map((c) => (
+                  <AgentRow key={c.id} client={c} onDone={(nc) => setMcp({ ...mcp, clients: mcp.clients.map((x) => (x.id === nc.id ? nc : x)) })} />
+                ))}
+              </div>
               <p className="muted small">
-                Try it: in Claude Code, say “Add a task to my Personal VA for Wednesday: implement shipment tracking”. The agent matches the project from its
-                working directory.
+                Try it: in Claude Code, say “Add a task{s.projects[0] ? ` to ${s.projects[0].name}` : ''} for Wednesday: write the release notes”. Run from a
+                project's codebase folder, the agent picks that project by itself.
               </p>
+              <details className="manual-setup">
+                <summary>
+                  <ChevronRight size={14} /> Set up manually or with another MCP client
+                </summary>
+                <CopyBlock label="Claude Code (run in a terminal)" text={mcp.claude} />
+                <CopyBlock label="Codex CLI" text={mcp.codexCli} />
+                <CopyBlock label="Codex config (~/.codex/config.toml)" text={mcp.codexToml} />
+                <CopyBlock label="Other MCP clients (JSON)" text={mcp.json} />
+              </details>
             </>
           )}
         </section>

@@ -18,7 +18,15 @@ export interface ClaudeSession {
   sizeKb: number;
 }
 
+export interface McpClientStatus {
+  id: 'claude' | 'codex';
+  name: string;
+  installed: boolean;
+  registration: 'none' | 'current' | 'other';
+}
+
 export interface McpInfo {
+  clients: McpClientStatus[];
   script: string;
   scriptExists: boolean;
   command: string;
@@ -60,11 +68,12 @@ export const api = {
   state: () => req<AppState>('GET', '/state'),
   selectWorkspace: (path: string, name?: string) => req<{ workspace: AppState['workspace'] }>('POST', '/workspace/select', { path, name }),
   closeWorkspace: () => req('POST', '/workspace/close', {}),
-  pickFolder: (title?: string) => req<{ path: string | null }>('POST', '/system/pick-folder', { title }),
+  pickFolder: (title?: string, startPath?: string) => req<{ path: string | null }>('POST', '/system/pick-folder', { title, startPath }),
   open: (kind: 'vscode' | 'folder' | 'terminal' | 'claude' | 'url' | 'workspace', target?: string, extra?: { sessionId?: string; mode?: 'new' | 'continue' | 'resume' }) =>
     req('POST', '/system/open', { kind, target, ...extra }),
   pathExists: (p: string) => req<{ exists: boolean; kind: 'folder' | 'file' | null }>('GET', `/system/path-exists?path=${enc(p)}`),
   mcpInfo: () => req<McpInfo>('GET', '/mcp-info'),
+  mcpRegister: (client: McpClientStatus['id']) => req<McpClientStatus>('POST', '/mcp-register', { client }),
 
   settings: () => req<WorkspaceSettings>('GET', '/settings'),
   saveSettings: (s: Partial<WorkspaceSettings>) => req<WorkspaceSettings>('PATCH', '/settings', s),

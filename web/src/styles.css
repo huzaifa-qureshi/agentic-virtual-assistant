@@ -541,3 +541,18 @@ input[type='date'], input[type='time'] { color-scheme: inherit; }
   .topnav { margin-left: 4px; }
   .kanban { grid-template-columns: repeat(4, 260px); }
 }
+
+/* Coding agents (Settings) */
+.agent-list { display: flex; flex-direction: column; border: 1px solid var(--outline-variant); border-radius: 12px; overflow: hidden; margin: 4px 0 10px; }
+.agent-row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; min-height: 52px; }
+.agent-row + .agent-row { border-top: 1px solid var(--outline-variant); }
+.agent-text { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
+.agent-dot { width: 8px; height: 8px; border-radius: 2px; flex: none; background: var(--outline); }
+.agent-dot.ok { background: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 22%, transparent); }
+.agent-dot.warn { background: var(--tertiary); }
+.manual-setup { margin-top: 6px; }
+.manual-setup > summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; color: var(--primary); font-size: 13px; padding: 4px 0; }
+.manual-setup > summary::-webkit-details-marker { display: none; }
+.manual-setup > summary svg { transition: transform .15s; }
+.manual-setup[open] > summary svg { transform: rotate(90deg); }
+.manual-setup[open] > summary { margin-bottom: 8px; }

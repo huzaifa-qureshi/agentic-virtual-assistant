@@ -129,8 +129,10 @@ function createTray() {
 
 async function boot() {
   Menu.setApplicationMenu(null);
-  ipcMain.handle('va:pick-folder', async (_e, title) => {
-    const r = await dialog.showOpenDialog(win, { title: title || 'Choose a folder', properties: ['openDirectory', 'createDirectory'] });
+  ipcMain.handle('va:pick-folder', async (_e, title, startPath) => {
+    const opts = { title: title || 'Choose a folder', properties: ['openDirectory', 'createDirectory'] };
+    if (typeof startPath === 'string' && startPath && require('node:fs').existsSync(startPath)) opts.defaultPath = startPath;
+    const r = await dialog.showOpenDialog(win, opts);
     return r.canceled ? null : r.filePaths[0] || null;
   });
   ipcMain.on('va:titlebar', (_e, bg, fg) => {

@@ -8,7 +8,7 @@ import { readConfig, writeConfig, DEFAULT_PORT } from '../core/config';
 import { toDateKey } from '../core/dates';
 import { listClaudeSessions } from './claude';
 import { openFolder, openInVsCode, openTerminal, openUrl, pickFolder } from './system';
-import { mcpSetup } from './mcpinfo';
+import { mcpSetup, registerClient } from './mcpinfo';
 
 export interface ServerOptions {
   port?: number;
@@ -123,7 +123,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   });
 
   api.post('/system/pick-folder', async (req, res) => {
-    res.json({ path: await pickFolder(req.body?.title) });
+    res.json({ path: await pickFolder(req.body?.title, typeof req.body?.startPath === 'string' ? req.body.startPath : null) });
   });
 
   api.post('/system/open', async (req, res) => {
@@ -150,6 +150,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   });
 
   api.get('/mcp-info', async (_req, res) => res.json(mcpSetup(need().root)));
+  api.post('/mcp-register', async (req, res) => {
+    const id = req.body?.client;
+    if (id !== 'claude' && id !== 'codex') return res.status(400).json({ error: 'Unknown client.' });
+    res.json(await registerClient(id));
+  });
 
   // settings
   api.get('/settings', async (_req, res) => res.json(await need().getSettings()));

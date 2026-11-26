@@ -88,23 +88,98 @@ export async function openTerminal(cwd: string, claude?: { sessionId?: string | 
   return launch('x-terminal-emulator', claudeArgs.length ? ['-e', ...claudeArgs] : [], { cwd });
 }
 
+/**
+ * The modern Explorer-style folder picker (IFileOpenDialog with FOS_PICKFOLDERS): navigation pane,
+ * Quick access, address bar. The old FolderBrowserDialog tree only shows "This PC" and drives.
+ */
+const PICKER_CS = `
+using System;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+public static class VaFolderPicker {
+  [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")] class FileOpenDialogCo {}
+
+  [ComImport, Guid("42f85136-db7e-439c-85f1-e4075d135fc8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IFileDialog {
+    [PreserveSig] int Show(IntPtr parent);
+    void SetFileTypes(uint c, IntPtr specs);
+    void SetFileTypeIndex(uint i);
+    void GetFileTypeIndex(out uint i);
+    void Advise(IntPtr sink, out uint cookie);
+    void Unadvise(uint cookie);
+    void SetOptions(uint fos);
+    void GetOptions(out uint fos);
+    void SetDefaultFolder(IShellItem item);
+    void SetFolder(IShellItem item);
+    void GetFolder(out IShellItem item);
+    void GetCurrentSelection(out IShellItem item);
+    void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string name);
+    void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string name);
+    void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string title);
+    void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
+    void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
+    void GetResult(out IShellItem item);
+  }
+
+  [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IShellItem {
+    void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
+    void GetParent(out IShellItem parent);
+    void GetDisplayName(uint sigdn, [MarshalAs(UnmanagedType.LPWStr)] out string name);
+    void GetAttributes(uint mask, out uint attrs);
+    void Compare(IShellItem other, uint hint, out int order);
+  }
+
+  [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+  static extern void SHCreateItemFromParsingName(string path, IntPtr pbc, [MarshalAs(UnmanagedType.LPStruct)] Guid riid, out IShellItem item);
+
+  public static string Pick(string title, string start) {
+    // A tiny invisible topmost window so the dialog opens in front of the browser.
+    var owner = new Form { TopMost = true, ShowInTaskbar = false, FormBorderStyle = FormBorderStyle.None,
+      Opacity = 0, Width = 1, Height = 1, StartPosition = FormStartPosition.CenterScreen };
+    owner.Show();
+    owner.Activate();
+    try {
+      var dlg = (IFileDialog)new FileOpenDialogCo();
+      dlg.SetOptions(0x20 | 0x40 | 0x800); // PICKFOLDERS | FORCEFILESYSTEM | PATHMUSTEXIST
+      if (!string.IsNullOrEmpty(title)) dlg.SetTitle(title);
+      if (!string.IsNullOrEmpty(start) && System.IO.Directory.Exists(start)) {
+        try {
+          IShellItem folder;
+          SHCreateItemFromParsingName(start, IntPtr.Zero, typeof(IShellItem).GUID, out folder);
+          dlg.SetFolder(folder);
+        } catch {}
+      }
+      if (dlg.Show(owner.Handle) != 0) return null; // cancelled
+      IShellItem result;
+      dlg.GetResult(out result);
+      string path;
+      result.GetDisplayName(0x80058000, out path); // SIGDN_FILESYSPATH
+      return path;
+    } finally {
+      owner.Close();
+    }
+  }
+}`;
+
 /** Native folder picker. Works for the browser too, because the runtime opens it. */
-export function pickFolder(title = 'Choose a folder'): Promise<string | null> {
+export function pickFolder(title = 'Choose a folder', startPath?: string | null): Promise<string | null> {
   return new Promise((resolve, reject) => {
     if (!isWin) return reject(new Error('Type the folder path instead (native picker is Windows-only in this build).'));
     const ps = `
 Add-Type -AssemblyName System.Windows.Forms
-$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false; WindowState = 'Minimized' }
-$d = New-Object System.Windows.Forms.FolderBrowserDialog
-$d.Description = $env:VA_PICK_TITLE
-$d.UseDescriptionForTitle = $true
-$d.ShowNewFolderButton = $true
-if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.SelectedPath) }
-$owner.Dispose()`;
+Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition $env:VA_PICK_CS
+$p = [VaFolderPicker]::Pick($env:VA_PICK_TITLE, $env:VA_PICK_START)
+if ($p) { [Console]::Out.Write($p) }`;
     execFile(
       'powershell.exe',
       ['-NoProfile', '-STA', '-NonInteractive', '-Command', ps],
-      { env: { ...process.env, VA_PICK_TITLE: title }, windowsHide: true, timeout: 10 * 60_000 },
+      {
+        env: { ...process.env, VA_PICK_CS: PICKER_CS, VA_PICK_TITLE: title, VA_PICK_START: startPath || '' },
+        windowsHide: true,
+        timeout: 10 * 60_000,
+      },
       (err, stdout) => {
         if (err) return reject(err);
         const p = stdout.trim();

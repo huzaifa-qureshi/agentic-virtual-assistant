@@ -7,9 +7,10 @@ import { PROJECT_COLORS, projectVars } from '../theme';
 import { cx, PRIORITY_LABEL } from '../util';
 import { DateField, Dialog, Field, PRIORITY_ORDER, PriorityIcon, ProjectSelect } from './ui';
 
-export async function browseFolder(title?: string): Promise<string | null> {
-  if (window.vaDesktop?.pickFolder) return window.vaDesktop.pickFolder(title);
-  const r = await api.pickFolder(title);
+export async function browseFolder(title?: string, startPath?: string): Promise<string | null> {
+  const start = startPath?.trim() || undefined;
+  if (window.vaDesktop?.pickFolder) return window.vaDesktop.pickFolder(title, start);
+  const r = await api.pickFolder(title, start);
   return r.path;
 }
 
@@ -23,7 +24,7 @@ export function PathInput({ value, onChange, placeholder }: { value: string; onC
         className="btn tonal"
         onClick={async () => {
           try {
-            const p = await browseFolder();
+            const p = await browseFolder(undefined, value);
             if (p) onChange(p);
           } catch (e) {
             toast(e instanceof Error ? e.message : String(e), 'error');
