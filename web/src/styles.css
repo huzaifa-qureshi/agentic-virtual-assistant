@@ -556,3 +556,10 @@ input[type='date'], input[type='time'] { color-scheme: inherit; }
 .manual-setup > summary svg { transition: transform .15s; }
 .manual-setup[open] > summary svg { transform: rotate(90deg); }
 .manual-setup[open] > summary { margin-bottom: 8px; }
+
+/* Browser mode */
+.splash.unsupported { max-width: 520px; margin: 0 auto; text-align: center; padding: 24px; }
+.splash.unsupported p { margin: 0; }
+.unsupported-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.setup-pick.secondary { margin-top: 8px; background: var(--secondary-container); color: var(--on-secondary-container); }
+.setup-note { margin: 12px 2px 0; }

@@ -93,9 +93,11 @@ export function ProjectDocs({ project }: { project: Project }) {
           </button>
         ))}
         {!docs.length && <p className="muted small">No docs yet.</p>}
-        <button className="btn text small docs-open" onClick={() => api.open('folder', `${s.app?.workspace?.path}\\projects\\${project.id}\\docs`).catch((e) => s.toast(e.message, 'error'))}>
-          <FolderOpen size={13} /> Open folder
-        </button>
+        {s.app?.mode !== 'browser' && (
+          <button className="btn text small docs-open" onClick={() => api.open('folder', `${s.app?.workspace?.path}\\projects\\${project.id}\\docs`).catch((e) => s.toast(e.message, 'error'))}>
+            <FolderOpen size={13} /> Open folder
+          </button>
+        )}
       </aside>
       <div className="docs-editor">
         {current ? (

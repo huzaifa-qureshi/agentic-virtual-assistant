@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowRight, FolderOpen, History } from 'lucide-react';
-import { api } from '../api';
+import { api, MODE } from '../api';
 import { useStore } from '../store';
 import { PixelBackdrop } from '../components/PixelBackdrop';
 import { PixelMark } from '../components/TopBar';
@@ -12,6 +12,21 @@ export function Setup() {
   const [path, setPath] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const browser = MODE === 'browser';
+
+  // Browser mode: Chrome's own folder picker, or allow a remembered folder again.
+  const run = async (fn: () => Promise<boolean>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      if (await fn()) await s.reloadAll();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const choose = async (p: string) => {
     if (!p.trim()) return;
@@ -39,10 +54,21 @@ export function Setup() {
           Pick a folder on this computer. Personal VA keeps everything there as plain files (projects, tasks, docs and timesheets) so you own it, and your
           coding agents can read it too. Nothing goes to the cloud.
         </p>
+        {browser && s.app?.reconnect && (
+          <button className="setup-pick" disabled={busy} onClick={() => run(() => api.reconnectWorkspace(s.app!.reconnect!))}>
+            <History size={18} />
+            <span>
+              <b>Continue with “{s.app.reconnect}”</b>
+              <small>Chrome asks once more to allow access to this folder</small>
+            </span>
+            <ArrowRight size={16} />
+          </button>
+        )}
         <button
-          className="setup-pick"
+          className={browser && s.app?.reconnect ? 'setup-pick secondary' : 'setup-pick'}
           disabled={busy}
           onClick={async () => {
+            if (browser) return run(api.chooseWorkspaceFolder);
             try {
               const p = await browseFolder('Choose a folder for your Personal VA workspace');
               if (p) {
@@ -61,19 +87,27 @@ export function Setup() {
           </span>
           <ArrowRight size={16} />
         </button>
-        <div className="setup-or">or type a path</div>
-        <form
-          className="path-input"
-          onSubmit={(e) => {
-            e.preventDefault();
-            choose(path);
-          }}
-        >
-          <input className="input" value={path} onChange={(e) => setPath(e.target.value)} placeholder={'D:\\Work\\Personal VA'} spellCheck={false} />
-          <button className="btn filled" disabled={!path.trim() || busy}>
-            Use folder
-          </button>
-        </form>
+        {browser ? (
+          <p className="muted small setup-note">
+            Chrome will ask to let this site view and edit the folder. Choose “Allow on every visit” so it opens straight away next time.
+          </p>
+        ) : (
+          <>
+            <div className="setup-or">or type a path</div>
+            <form
+              className="path-input"
+              onSubmit={(e) => {
+                e.preventDefault();
+                choose(path);
+              }}
+            >
+              <input className="input" value={path} onChange={(e) => setPath(e.target.value)} placeholder={'D:\\Work\\Personal VA'} spellCheck={false} />
+              <button className="btn filled" disabled={!path.trim() || busy}>
+                Use folder
+              </button>
+            </form>
+          </>
+        )}
         {error && <div className="error-text">{error}</div>}
         {!!s.app?.recent.length && (
           <div className="setup-recent">
@@ -81,7 +115,7 @@ export function Setup() {
               <History size={12} /> Recent
             </div>
             {s.app.recent.map((r) => (
-              <button key={r} className="recent-item" onClick={() => choose(r)} disabled={busy}>
+              <button key={r} className="recent-item" onClick={() => (browser ? run(() => api.reconnectWorkspace(r)) : choose(r))} disabled={busy}>
                 <b>{basename(r)}</b>
                 <span className="mono">{r}</span>
               </button>

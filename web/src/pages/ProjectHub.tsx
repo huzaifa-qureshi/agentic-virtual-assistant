@@ -103,7 +103,8 @@ function ProjectCanvas({ project, onTab }: { project: Project; onTab: (t: Tab) =
 
   const open = async (kind: Parameters<typeof api.open>[0], target?: string, extra?: Parameters<typeof api.open>[2]) => {
     try {
-      await api.open(kind, target, extra);
+      const r = await api.open(kind, target, extra);
+      if (r?.message) s.toast(r.message, r.ok ? 'info' : 'error');
     } catch (e) {
       s.toast(e instanceof Error ? e.message : String(e), 'error');
     }

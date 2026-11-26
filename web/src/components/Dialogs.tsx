@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { FolderOpen } from 'lucide-react';
-import { api, type Priority } from '../api';
+import { api, MODE, type Priority } from '../api';
 import { navigate } from '../router';
 import { useStore } from '../store';
 import { PROJECT_COLORS, projectVars } from '../theme';
@@ -18,21 +18,29 @@ export function PathInput({ value, onChange, placeholder }: { value: string; onC
   const { toast } = useStore();
   return (
     <div className="path-input">
-      <input className="input" value={value} placeholder={placeholder ?? 'C:\\path\\to\\folder'} onChange={(e) => onChange(e.target.value)} spellCheck={false} />
-      <button
-        type="button"
-        className="btn tonal"
-        onClick={async () => {
-          try {
-            const p = await browseFolder(undefined, value);
-            if (p) onChange(p);
-          } catch (e) {
-            toast(e instanceof Error ? e.message : String(e), 'error');
-          }
-        }}
-      >
-        <FolderOpen size={15} /> Browse
-      </button>
+      <input
+        className="input"
+        value={value}
+        placeholder={placeholder ?? 'C:\\path\\to\\folder'}
+        onChange={(e) => onChange(e.target.value)}
+        spellCheck={false}
+      />
+      {MODE === 'runtime' && (
+        <button
+          type="button"
+          className="btn tonal"
+          onClick={async () => {
+            try {
+              const p = await browseFolder(undefined, value);
+              if (p) onChange(p);
+            } catch (e) {
+              toast(e instanceof Error ? e.message : String(e), 'error');
+            }
+          }}
+        >
+          <FolderOpen size={15} /> Browse
+        </button>
+      )}
     </div>
   );
 }
@@ -60,7 +68,12 @@ export function NewProjectDialog() {
   const submit = async () => {
     if (!name.trim()) return;
     setBusy(true);
-    const p = await s.createProject({ name: name.trim(), summary, codebasePath: codebasePath.trim() || null, color });
+    const p = await s.createProject({
+      name: name.trim(),
+      summary,
+      codebasePath: codebasePath.trim() || null,
+      color,
+    });
     setBusy(false);
     if (p) {
       close();
@@ -80,7 +93,12 @@ export function NewProjectDialog() {
           <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Microtech" />
         </Field>
         <Field label="One-line summary">
-          <input className="input" value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="Logistics platform for China → Karachi shipments" />
+          <input
+            className="input"
+            value={summary}
+            onChange={(e) => setSummary(e.target.value)}
+            placeholder="Logistics platform for China → Karachi shipments"
+          />
         </Field>
         <Field label="Codebase folder" hint="Optional. Lets you open it in VS Code and resume Claude Code sessions.">
           <PathInput value={codebasePath} onChange={setPath} />
@@ -132,7 +150,15 @@ function NewTaskForm() {
     );
   const submit = async () => {
     if (!title.trim() || !projectId) return;
-    const t = await s.createTask({ title: title.trim(), projectId, description, priority, plannedDate, deadline, status: init.status ?? 'todo' });
+    const t = await s.createTask({
+      title: title.trim(),
+      projectId,
+      description,
+      priority,
+      plannedDate,
+      deadline,
+      status: init.status ?? 'todo',
+    });
     if (t) {
       s.toast(`Added ${t.id}`);
       close();
@@ -184,4 +210,3 @@ function NewTaskForm() {
     </Dialog>
   );
 }
-

@@ -1,6 +1,7 @@
 {
   "version": "0.0.1",
   "configurations": [
-    { "name": "va-sandbox", "runtimeExecutable": "node", "runtimeArgs": ["scripts/sandbox.cjs"], "port": 4788 }
+    { "name": "va-sandbox", "runtimeExecutable": "node", "runtimeArgs": ["scripts/sandbox.cjs"], "port": 4788 },
+    { "name": "va-web-dev", "runtimeExecutable": "npx", "runtimeArgs": ["vite", "--port", "5177", "--strictPort"], "port": 5177 }
   ]
 }

@@ -130,34 +130,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const statusRef = useRef(status);
   statusRef.current = status;
   useEffect(() => {
-    let es: EventSource | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    let retry: ReturnType<typeof setTimeout> | null = null;
-    const connect = () => {
-      es = new EventSource('/api/events');
-      es.addEventListener('hello', () => {
+    const unsubscribe = api.subscribe({
+      hello: () => {
         if (statusRef.current === 'offline') reloadAll();
-      });
-      es.addEventListener('change', () => {
+      },
+      change: () => {
         if (statusRef.current !== 'ready') return;
         if (timer) clearTimeout(timer);
         timer = setTimeout(() => {
           refresh().catch(() => {});
           api.settings().then(setSettings).catch(() => {});
         }, 120);
-      });
-      es.addEventListener('workspace', () => reloadAll());
-      es.onerror = () => {
-        es?.close();
-        setStatus((s) => (s === 'loading' ? s : 'offline'));
-        retry = setTimeout(connect, 2000);
-      };
-    };
-    connect();
+      },
+      workspace: () => reloadAll(),
+      offline: () => setStatus((s) => (s === 'loading' ? s : 'offline')),
+    });
     return () => {
-      es?.close();
+      unsubscribe();
       if (timer) clearTimeout(timer);
-      if (retry) clearTimeout(retry);
     };
   }, [refresh, reloadAll]);
 

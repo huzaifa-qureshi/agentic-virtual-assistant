@@ -6,12 +6,29 @@ A local-first personal assistant, second brain and work dashboard. One app, thre
 - **Chrome PWA**: while the runtime runs, open <http://localhost:4777> and install it from the address bar.
 - **Coding agents**: Claude Code and Codex talk to the same data through the bundled MCP server.
 
-All three read and write the same workspace folder. There is no cloud database.
+- **Web app (hosted, e.g. Vercel)**: in Chrome or Edge on a computer, the page asks for a folder and edits it directly through
+  the File System Access API. Nothing to install. Firefox, Safari and phones see an "Open in Chrome or Edge" page.
+
+All of them read and write the same workspace folder. There is no cloud database.
+
+| | Web app (hosted) | Desktop app / local runtime |
+|---|---|---|
+| Projects, Kanban, Today, Timer, docs | ✅ | ✅ |
+| Live updates when an agent or editor changes a file | ✅ (Chrome's folder watcher, polling fallback) | ✅ |
+| Open in VS Code | ✅ (`vscode://` link) | ✅ |
+| Open Explorer / terminal / resume Claude Code | Copies the path or command | ✅ one click |
+| Recent Claude Code sessions | — | ✅ |
+| MCP for Claude Code / Codex | Through the desktop app's MCP server, on the same folder | ✅ bundled |
+| Browsers | Chrome, Edge (desktop) | Any |
+
+The page picks its mode by itself: served by the local runtime (`localhost`) it uses the runtime; hosted anywhere else
+it uses the browser. Add `?mode=browser` to try browser mode locally.
 
 ## Architecture
 
 ```
-src/core/      workspace store: plain files, a cross-process lock, task ids, daily plan logic
+src/core/      workspace store: plain files, a cross-process lock, task ids, daily plan logic.
+               Talks to files through a Storage interface: Node (node-storage.ts) or the browser (web/src/browser)
 src/server/    the local runtime: HTTP API + live updates (SSE) + serves the UI, opens VS Code/folders/terminals
 src/mcp/       stdio MCP server for Claude Code / Codex (uses src/core directly, so it works with the app closed)
 web/           React UI (Vite): Railway-style layout, Material 3 color, pixel-art backdrop
@@ -40,6 +57,9 @@ npm start              # runtime + UI on http://localhost:4777
 npm run desktop        # same, inside the Electron shell
 npm run dist:win       # Windows installer + portable exe in release/
 ```
+
+**Deploy the web app** (Vercel): `vercel.json` builds only the UI (`npm run build:web` → `dist/web`) and serves it as a
+single-page app. Push to the connected repo and Vercel redeploys.
 
 For UI work with hot reload: `npm run dev:server` and `npm run dev:web` (http://localhost:5177).
 

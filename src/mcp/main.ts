@@ -1,7 +1,8 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { Workspace } from '../core/workspace';
+import type { Workspace } from '../core/workspace';
+import { isWorkspaceDir, openWorkspace } from '../core/node-storage';
 import { readConfig } from '../core/config';
 import { addDays, resolveDate, startOfWeek, toDateKey } from '../core/dates';
 import { PRIORITIES, TASK_STATUSES, type Task } from '../core/types';
@@ -17,8 +18,8 @@ async function workspace(): Promise<Workspace> {
   const explicit = argValue('--workspace') || process.env.VA_WORKSPACE;
   const root = explicit || (await readConfig()).workspacePath;
   if (!root) throw new Error('Personal VA has no workspace yet. Open the Personal VA app and choose a workspace folder first.');
-  if (!(await Workspace.isWorkspace(root))) throw new Error(`"${root}" is not a Personal VA workspace.`);
-  return new Workspace(root);
+  if (!(await isWorkspaceDir(root))) throw new Error(`"${root}" is not a Personal VA workspace.`);
+  return openWorkspace(root);
 }
 
 const server = new McpServer(

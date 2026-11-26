@@ -1,5 +1,3 @@
-import fsp from 'node:fs/promises';
-import path from 'node:path';
 import {
   PRIORITIES,
   PROJECT_STATUSES,
@@ -17,7 +15,8 @@ import {
   type TimeEntry,
   type WorkspaceSettings,
 } from './types';
-import { exists, listDir, parseMd, readCached, shortId, slugify, stringifyMd, withLock, writeFileAtomic } from './fsutil';
+import { parseMd, shortId, slugify, stringifyMd } from './fsutil';
+import { baseName, joinPath, type Storage } from './storage';
 import { isDateKey, nowIso, resolveDate, toDateKey } from './dates';
 import { buildDailyPlan } from './daily';
 import { AGENTS_MD, README_MD } from './templates';
@@ -44,78 +43,91 @@ export interface TaskFilter {
 const DEFAULT_SETTINGS: WorkspaceSettings = { themeMode: 'dark', accent: '#7C8CF8' };
 
 export class Workspace {
-  readonly root: string;
+  readonly fs: Storage;
+  private cache = new Map<string, { mtime: number; size: number; value: unknown }>();
 
-  constructor(root: string) {
-    this.root = path.resolve(root);
+  constructor(storage: Storage) {
+    this.fs = storage;
   }
 
-  // ---------- layout ----------
-  get vaDir() {
-    return path.join(this.root, '.va');
+  /** Where the workspace lives: an absolute path on Node, the folder name in the browser. */
+  get root() {
+    return this.fs.label;
   }
-  get projectsDir() {
-    return path.join(this.root, 'projects');
-  }
-  get timeDir() {
-    return path.join(this.root, 'time');
-  }
+
+  // ---------- layout (paths relative to the workspace root) ----------
+  private readonly vaDir = '.va';
+  private readonly projectsDir = 'projects';
+  private readonly timeDir = 'time';
   private projectDir(id: string) {
-    return path.join(this.projectsDir, id);
+    return joinPath(this.projectsDir, id);
   }
   private projectFile(id: string) {
-    return path.join(this.projectDir(id), 'project.md');
+    return joinPath(this.projectDir(id), 'project.md');
   }
   private tasksDir(projectId: string) {
-    return path.join(this.projectDir(projectId), 'tasks');
+    return joinPath(this.projectDir(projectId), 'tasks');
   }
   private docsDir(projectId: string) {
-    return path.join(this.projectDir(projectId), 'docs');
+    return joinPath(this.projectDir(projectId), 'docs');
   }
   private lock<T>(fn: () => Promise<T>) {
-    return withLock(path.join(this.vaDir, 'lock'), fn);
+    return this.fs.withLock(fn);
+  }
+  private async exists(p: string) {
+    return (await this.fs.stat(p)) !== null;
   }
 
-  static async isWorkspace(root: string): Promise<boolean> {
-    return exists(path.join(root, '.va', 'workspace.json'));
+  /** Read and parse a file, reusing the parsed result while the file is unchanged. */
+  private async readCached<T>(file: string, parse: (text: string) => T): Promise<T> {
+    const st = await this.fs.stat(file);
+    if (!st) return parse(await this.fs.readText(file)); // throws NotFound
+    const hit = this.cache.get(file);
+    if (hit && hit.mtime === st.mtimeMs && hit.size === st.size) return hit.value as T;
+    const value = parse(await this.fs.readText(file));
+    this.cache.set(file, { mtime: st.mtimeMs, size: st.size, value });
+    return value;
+  }
+
+  static async isWorkspace(storage: Storage): Promise<boolean> {
+    return (await storage.stat('.va/workspace.json')) !== null;
   }
 
   /** Create the folder structure (idempotent; never overwrites user data). */
-  static async init(root: string, name?: string): Promise<Workspace> {
-    const ws = new Workspace(root);
-    await fsp.mkdir(ws.vaDir, { recursive: true });
-    await fsp.mkdir(ws.projectsDir, { recursive: true });
-    await fsp.mkdir(ws.timeDir, { recursive: true });
-    const metaFile = path.join(ws.vaDir, 'workspace.json');
-    if (!(await exists(metaFile))) {
+  static async init(storage: Storage, name?: string): Promise<Workspace> {
+    const ws = new Workspace(storage);
+    await storage.mkdirp(ws.vaDir);
+    await storage.mkdirp(ws.projectsDir);
+    await storage.mkdirp(ws.timeDir);
+    const metaFile = joinPath(ws.vaDir, 'workspace.json');
+    if (!(await ws.exists(metaFile))) {
       const info = {
-        name: name?.trim() || path.basename(ws.root) || 'Workspace',
+        name: name?.trim() || baseName(storage.label) || 'Workspace',
         version: WORKSPACE_VERSION,
         createdAt: nowIso(),
       };
-      await writeFileAtomic(metaFile, JSON.stringify(info, null, 2));
+      await storage.writeAtomic(metaFile, JSON.stringify(info, null, 2));
     }
     for (const [file, content] of [
       ['README.md', README_MD],
       ['AGENTS.md', AGENTS_MD],
       ['CLAUDE.md', '@AGENTS.md\n'],
     ] as const) {
-      const p = path.join(ws.root, file);
-      if (!(await exists(p))) await fsp.writeFile(p, content, 'utf8');
+      if (!(await ws.exists(file))) await storage.writeAtomic(file, content);
     }
-    const settingsFile = path.join(ws.vaDir, 'settings.json');
-    if (!(await exists(settingsFile))) await writeFileAtomic(settingsFile, JSON.stringify(DEFAULT_SETTINGS, null, 2));
+    const settingsFile = joinPath(ws.vaDir, 'settings.json');
+    if (!(await ws.exists(settingsFile))) await storage.writeAtomic(settingsFile, JSON.stringify(DEFAULT_SETTINGS, null, 2));
     return ws;
   }
 
   async info(): Promise<WorkspaceInfo> {
-    const meta = JSON.parse(await fsp.readFile(path.join(this.vaDir, 'workspace.json'), 'utf8'));
+    const meta = JSON.parse(await this.fs.readText(joinPath(this.vaDir, 'workspace.json')));
     return { name: meta.name, version: meta.version, createdAt: meta.createdAt, path: this.root };
   }
 
   async getSettings(): Promise<WorkspaceSettings> {
     try {
-      const s = JSON.parse(await fsp.readFile(path.join(this.vaDir, 'settings.json'), 'utf8'));
+      const s = JSON.parse(await this.fs.readText(joinPath(this.vaDir, 'settings.json')));
       return { ...DEFAULT_SETTINGS, ...s };
     } catch {
       return { ...DEFAULT_SETTINGS };
@@ -124,15 +136,15 @@ export class Workspace {
 
   async saveSettings(patch: Partial<WorkspaceSettings>): Promise<WorkspaceSettings> {
     const next = { ...(await this.getSettings()), ...patch };
-    await writeFileAtomic(path.join(this.vaDir, 'settings.json'), JSON.stringify(next, null, 2));
+    await this.fs.writeAtomic(joinPath(this.vaDir, 'settings.json'), JSON.stringify(next, null, 2));
     return next;
   }
 
   // ---------- projects ----------
   async listProjects(): Promise<Project[]> {
     const out: Project[] = [];
-    for (const ent of await listDir(this.projectsDir)) {
-      if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+    for (const ent of await this.fs.list(this.projectsDir)) {
+      if (ent.kind !== 'dir' || ent.name.startsWith('.')) continue;
       const p = await this.readProject(ent.name);
       if (p) out.push(p);
     }
@@ -142,7 +154,7 @@ export class Workspace {
   private async readProject(id: string): Promise<Project | null> {
     const file = this.projectFile(id);
     try {
-      return await readCached(file, (text) => normalizeProject(id, parseMd(text)));
+      return await this.readCached(file, (text) => normalizeProject(id, parseMd(text)));
     } catch (err: any) {
       if (err?.code === 'ENOENT') return null;
       return null; // unreadable file: skip rather than crash the whole list
@@ -252,8 +264,8 @@ export class Workspace {
         createdAt: now,
         updatedAt: now,
       };
-      await fsp.mkdir(this.tasksDir(id), { recursive: true });
-      await fsp.mkdir(this.docsDir(id), { recursive: true });
+      await this.fs.mkdirp(this.tasksDir(id));
+      await this.fs.mkdirp(this.docsDir(id));
       await this.writeProject(project);
       return project;
     });
@@ -281,7 +293,7 @@ export class Workspace {
 
   private async writeProject(p: Project) {
     const { notes, id: _id, ...data } = p;
-    await writeFileAtomic(this.projectFile(p.id), stringifyMd({ id: p.id, ...data }, notes));
+    await this.fs.writeAtomic(this.projectFile(p.id), stringifyMd({ id: p.id, ...data }, notes));
   }
 
   // ---------- tasks ----------
@@ -291,9 +303,9 @@ export class Workspace {
     const search = filter.search?.trim().toLowerCase();
     const out: Task[] = [];
     for (const p of projects) {
-      for (const ent of await listDir(this.tasksDir(p.id))) {
-        if (!ent.isFile() || !ent.name.endsWith('.md')) continue;
-        const t = await this.readTaskFile(path.join(this.tasksDir(p.id), ent.name), p.id);
+      for (const ent of await this.fs.list(this.tasksDir(p.id))) {
+        if (ent.kind !== 'file' || !ent.name.endsWith('.md')) continue;
+        const t = await this.readTaskFile(joinPath(this.tasksDir(p.id), ent.name), p.id);
         if (!t) continue;
         if (statuses && !statuses.includes(t.status)) continue;
         if (filter.includeDone === false && t.status === 'done') continue;
@@ -307,7 +319,7 @@ export class Workspace {
 
   private async readTaskFile(file: string, projectId: string): Promise<Task | null> {
     try {
-      return await readCached(file, (text) => normalizeTask(path.basename(file, '.md'), projectId, parseMd(text)));
+      return await this.readCached(file, (text) => normalizeTask(baseName(file, '.md'), projectId, parseMd(text)));
     } catch {
       return null;
     }
@@ -315,10 +327,10 @@ export class Workspace {
 
   private async locateTask(id: string): Promise<{ file: string; projectId: string } | null> {
     const fileName = `${id.trim().toUpperCase()}.md`;
-    for (const ent of await listDir(this.projectsDir)) {
-      if (!ent.isDirectory()) continue;
-      const file = path.join(this.tasksDir(ent.name), fileName);
-      if (await exists(file)) return { file, projectId: ent.name };
+    for (const ent of await this.fs.list(this.projectsDir)) {
+      if (ent.kind !== 'dir') continue;
+      const file = joinPath(this.tasksDir(ent.name), fileName);
+      if (await this.exists(file)) return { file, projectId: ent.name };
     }
     return null;
   }
@@ -340,7 +352,7 @@ export class Workspace {
       }
       // Find a free number even if files were added by hand.
       let n = project.nextTaskNumber;
-      while (await exists(path.join(this.tasksDir(project.id), `${project.key}-${n}.md`))) n++;
+      while (await this.exists(joinPath(this.tasksDir(project.id), `${project.key}-${n}.md`))) n++;
       const now = nowIso();
       const status = asStatus(input.status) ?? 'todo';
       const task: Task = {
@@ -398,7 +410,7 @@ export class Workspace {
         const target = await this.requireProject(patch.projectId);
         next.projectId = target.id;
         await this.writeTask(next);
-        await fsp.rm(loc.file, { force: true });
+        await this.fs.remove(loc.file);
       } else {
         await this.writeTask(next);
       }
@@ -411,15 +423,13 @@ export class Workspace {
     await this.lock(async () => {
       const loc = await this.locateTask(id);
       if (!loc) throw new Error(`Task ${id} not found.`);
-      const trash = path.join(this.vaDir, 'trash', 'tasks');
-      await fsp.mkdir(trash, { recursive: true });
-      await fsp.rename(loc.file, path.join(trash, `${path.basename(loc.file, '.md')}.${Date.now()}.md`));
+      await this.fs.rename(loc.file, joinPath(this.vaDir, 'trash', 'tasks', `${baseName(loc.file, '.md')}.${Date.now()}.md`));
     });
   }
 
   private async writeTask(t: Task) {
     const { description, projectId: _p, ...data } = t;
-    await writeFileAtomic(path.join(this.tasksDir(t.projectId), `${t.id}.md`), stringifyMd(data, description));
+    await this.fs.writeAtomic(joinPath(this.tasksDir(t.projectId), `${t.id}.md`), stringifyMd(data, description));
   }
 
   async dailyPlan(date?: string): Promise<DailyPlan> {
@@ -431,54 +441,53 @@ export class Workspace {
   async listDocs(projectRef: string): Promise<DocInfo[]> {
     const p = await this.requireProject(projectRef);
     const out: DocInfo[] = [];
-    for (const ent of await listDir(this.docsDir(p.id))) {
-      if (!ent.isFile() || !/\.(md|txt)$/i.test(ent.name)) continue;
-      const file = path.join(this.docsDir(p.id), ent.name);
-      const st = await fsp.stat(file);
-      const head = (await fsp.readFile(file, 'utf8')).slice(0, 2000);
+    for (const ent of await this.fs.list(this.docsDir(p.id))) {
+      if (ent.kind !== 'file' || !/\.(md|txt)$/i.test(ent.name)) continue;
+      const file = joinPath(this.docsDir(p.id), ent.name);
+      const st = await this.fs.stat(file);
+      if (!st) continue;
+      const head = (await this.fs.readText(file)).slice(0, 2000);
       const h1 = head.match(/^#\s+(.+)$/m)?.[1]?.trim();
-      out.push({ name: ent.name, title: h1 || ent.name.replace(/\.(md|txt)$/i, ''), size: st.size, updatedAt: st.mtime.toISOString() });
+      out.push({ name: ent.name, title: h1 || ent.name.replace(/\.(md|txt)$/i, ''), size: st.size, updatedAt: new Date(st.mtimeMs).toISOString() });
     }
     return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   async readDoc(projectRef: string, name: string): Promise<string> {
     const p = await this.requireProject(projectRef);
-    return fsp.readFile(path.join(this.docsDir(p.id), safeDocName(name)), 'utf8');
+    return this.fs.readText(joinPath(this.docsDir(p.id), safeDocName(name)));
   }
 
   async writeDoc(projectRef: string, name: string, content: string): Promise<DocInfo> {
     const p = await this.requireProject(projectRef);
     const file = safeDocName(name);
-    await writeFileAtomic(path.join(this.docsDir(p.id), file), content);
+    await this.fs.writeAtomic(joinPath(this.docsDir(p.id), file), content);
     return (await this.listDocs(p.id)).find((d) => d.name === file)!;
   }
 
   async deleteDoc(projectRef: string, name: string): Promise<void> {
     const p = await this.requireProject(projectRef);
-    const trash = path.join(this.vaDir, 'trash', 'docs', p.id);
-    await fsp.mkdir(trash, { recursive: true });
     const file = safeDocName(name);
-    await fsp.rename(path.join(this.docsDir(p.id), file), path.join(trash, `${Date.now()}-${file}`));
+    await this.fs.rename(joinPath(this.docsDir(p.id), file), joinPath(this.vaDir, 'trash', 'docs', p.id, `${Date.now()}-${file}`));
   }
 
   // ---------- time ----------
   private monthFile(iso: string) {
     const d = new Date(iso);
-    return path.join(this.timeDir, `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}.jsonl`);
+    return joinPath(this.timeDir, `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}.jsonl`);
   }
 
   /** Entries whose start falls on a local date in [from, to] (inclusive). */
   async listEntries(from?: string, to?: string): Promise<TimeEntry[]> {
     const out: TimeEntry[] = [];
-    for (const ent of await listDir(this.timeDir)) {
+    for (const ent of await this.fs.list(this.timeDir)) {
       const m = ent.name.match(/^(\d{4})-(\d{2})\.jsonl$/);
       if (!m) continue;
       const monthStart = `${m[1]}-${m[2]}-01`;
       const monthEnd = `${m[1]}-${m[2]}-31`;
       if (from && monthEnd < from) continue;
       if (to && monthStart > to) continue;
-      const entries = await readCached(path.join(this.timeDir, ent.name), parseJsonl);
+      const entries = await this.readCached(joinPath(this.timeDir, ent.name), parseJsonl);
       for (const e of entries) {
         const day = toDateKey(new Date(e.start));
         if (from && day < from) continue;
@@ -504,20 +513,19 @@ export class Workspace {
       source: input.source ?? 'manual',
     };
     await this.lock(async () => {
-      await fsp.mkdir(this.timeDir, { recursive: true });
-      await fsp.appendFile(this.monthFile(entry.start), JSON.stringify(entry) + '\n', 'utf8');
+      await this.fs.append(this.monthFile(entry.start), JSON.stringify(entry) + '\n');
     });
     return entry;
   }
 
   async deleteEntry(id: string): Promise<void> {
     await this.lock(async () => {
-      for (const ent of await listDir(this.timeDir)) {
+      for (const ent of await this.fs.list(this.timeDir)) {
         if (!ent.name.endsWith('.jsonl')) continue;
-        const file = path.join(this.timeDir, ent.name);
-        const entries = parseJsonl(await fsp.readFile(file, 'utf8'));
+        const file = joinPath(this.timeDir, ent.name);
+        const entries = parseJsonl(await this.fs.readText(file));
         if (!entries.some((e) => e.id === id)) continue;
-        await writeFileAtomic(file, entries.filter((e) => e.id !== id).map((e) => JSON.stringify(e)).join('\n') + '\n');
+        await this.fs.writeAtomic(file, entries.filter((e) => e.id !== id).map((e) => JSON.stringify(e)).join('\n') + '\n');
         return;
       }
       throw new Error(`Time entry ${id} not found.`);
@@ -525,12 +533,12 @@ export class Workspace {
   }
 
   private get timerFile() {
-    return path.join(this.timeDir, 'active.json');
+    return joinPath(this.timeDir, 'active.json');
   }
 
   async getTimer(): Promise<ActiveTimer | null> {
     try {
-      return JSON.parse(await fsp.readFile(this.timerFile, 'utf8')) as ActiveTimer;
+      return JSON.parse(await this.fs.readText(this.timerFile)) as ActiveTimer;
     } catch {
       return null;
     }
@@ -548,7 +556,7 @@ export class Workspace {
     await this.stopTimer(input.source);
     const now = nowIso();
     const timer: ActiveTimer = { projectId: project.id, taskId, note: input.note ?? '', running: true, segmentStart: now, accumulatedMs: 0, startedAt: now };
-    await writeFileAtomic(this.timerFile, JSON.stringify(timer, null, 2));
+    await this.fs.writeAtomic(this.timerFile, JSON.stringify(timer, null, 2));
     return timer;
   }
 
@@ -558,7 +566,7 @@ export class Workspace {
     const now = new Date();
     await this.saveSegment(t, now, source);
     const next: ActiveTimer = { ...t, running: false, segmentStart: null, accumulatedMs: t.accumulatedMs + (now.getTime() - new Date(t.segmentStart).getTime()) };
-    await writeFileAtomic(this.timerFile, JSON.stringify(next, null, 2));
+    await this.fs.writeAtomic(this.timerFile, JSON.stringify(next, null, 2));
     return next;
   }
 
@@ -566,7 +574,7 @@ export class Workspace {
     const t = await this.getTimer();
     if (!t || t.running) return t;
     const next: ActiveTimer = { ...t, running: true, segmentStart: nowIso() };
-    await writeFileAtomic(this.timerFile, JSON.stringify(next, null, 2));
+    await this.fs.writeAtomic(this.timerFile, JSON.stringify(next, null, 2));
     return next;
   }
 
@@ -579,7 +587,7 @@ export class Workspace {
       await this.saveSegment(t, now, source);
       total += now.getTime() - new Date(t.segmentStart).getTime();
     }
-    await fsp.rm(this.timerFile, { force: true });
+    await this.fs.remove(this.timerFile);
     return { totalMs: total, timer: t };
   }
 
@@ -641,7 +649,7 @@ function normalizeLink(l: any): ProjectLink | null {
   if (!l || typeof l !== 'object' || !l.target) return null;
   const target = String(l.target).trim();
   const kind = l.kind === 'url' || /^https?:\/\//i.test(target) ? 'url' : l.kind === 'file' ? 'file' : 'folder';
-  return { id: String(l.id || shortId('l_')), label: String(l.label || path.basename(target) || target), target, kind };
+  return { id: String(l.id || shortId('l_')), label: String(l.label || baseName(target) || target), target, kind };
 }
 
 function str(v: unknown): string | undefined {
@@ -694,11 +702,11 @@ function normTitle(s: string) {
 }
 
 function normPath(p: string) {
-  return path.resolve(p).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  return p.trim().replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/$/, '').toLowerCase();
 }
 
 function safeDocName(name: string): string {
-  const base = path.basename(String(name)).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').trim();
+  const base = baseName(String(name)).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').trim();
   if (!base || base === '.' || base === '..') throw new Error('Invalid document name.');
   return /\.(md|txt)$/i.test(base) ? base : `${base}.md`;
 }

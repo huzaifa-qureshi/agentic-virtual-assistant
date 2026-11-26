@@ -1,4 +1,6 @@
-import { RefreshCw } from 'lucide-react';
+import { Download, RefreshCw } from 'lucide-react';
+import { BROWSER_SUPPORTED, MODE } from './api';
+import { DOWNLOAD_URL } from './links';
 import { useStore } from './store';
 import { useLocation } from './router';
 import { TopBar, PixelMark } from './components/TopBar';
@@ -36,9 +38,37 @@ function Routes() {
   }
 }
 
+/** Firefox, Safari and mobile browsers can't open a local folder, which the web app needs. */
+function OpenInChrome() {
+  const copyLink = () => navigator.clipboard?.writeText(location.href).catch(() => {});
+  return (
+    <div className="shell">
+      <div className="splash unsupported">
+        <PixelMark size={44} />
+        <h2 className="display">Open Personal VA in Chrome or Edge</h2>
+        <p className="muted">
+          Personal VA keeps your projects and tasks as files in a folder on your computer. Opening a local folder from a web page only works in Chrome and
+          Microsoft Edge on a computer, so this browser can't run it.
+        </p>
+        <div className="unsupported-actions">
+          <button className="btn filled" onClick={copyLink}>
+            Copy this link
+          </button>
+          <a className="btn outline" href={DOWNLOAD_URL} target="_blank" rel="noopener">
+            <Download size={14} /> Get the Windows app
+          </a>
+        </div>
+        <p className="muted small">Paste the link into Chrome or Edge, or install the desktop app, which works with any browser.</p>
+      </div>
+    </div>
+  );
+}
+
 export function App() {
   const s = useStore();
   const desktop = !!window.vaDesktop;
+
+  if (MODE === 'browser' && !BROWSER_SUPPORTED) return <OpenInChrome />;
 
   if (s.status === 'loading') {
     return (
@@ -53,8 +83,12 @@ export function App() {
         <div className="drag-strip" />
         <div className="splash">
           <PixelMark size={40} />
-          <h2 className="display">The Personal VA runtime isn't running</h2>
-          <p className="muted">Open the Personal VA desktop app (or run “npm start”). This page reconnects automatically.</p>
+          <h2 className="display">{MODE === 'browser' ? "Couldn't open your workspace folder" : "The Personal VA runtime isn't running"}</h2>
+          <p className="muted">
+            {MODE === 'browser'
+              ? 'The folder may have been moved, or Chrome no longer allows access to it.'
+              : 'Open the Personal VA desktop app (or run “npm start”). This page reconnects automatically.'}
+          </p>
           <button className="btn tonal" onClick={() => s.reloadAll()}>
             <RefreshCw size={14} /> Retry
           </button>

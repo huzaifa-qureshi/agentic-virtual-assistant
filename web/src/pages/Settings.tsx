@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Check, ChevronRight, Copy, FolderOpen, LogOut, Plug } from 'lucide-react';
-import { api, type McpClientStatus, type McpInfo } from '../api';
+import { Check, ChevronRight, Copy, Download, FolderOpen, LogOut, Plug } from 'lucide-react';
+import { api, MODE, type McpClientStatus, type McpInfo } from '../api';
+import { DOWNLOAD_URL, REPO_URL } from '../links';
 import { useStore } from '../store';
 import { ACCENTS } from '../theme';
 import { cx } from '../util';
@@ -73,9 +74,10 @@ function AgentRow({ client, onDone }: { client: McpClientStatus; onDone: (c: Mcp
 export function Settings() {
   const s = useStore();
   const [mcp, setMcp] = useState<McpInfo | null>(null);
+  const browser = MODE === 'browser';
   useEffect(() => {
-    api.mcpInfo().then(setMcp, () => {});
-  }, []);
+    if (!browser) api.mcpInfo().then(setMcp, () => {});
+  }, [browser]);
 
   return (
     <div className="stage scroll dotgrid">
@@ -120,10 +122,18 @@ export function Settings() {
             <span>Folder</span>
             <span className="mono">{s.app?.workspace?.path}</span>
           </div>
+          {browser && (
+            <p className="muted small">
+              Running in the browser: Chrome edits this folder directly. Browsers don't reveal a folder's full location, so open it from Explorer yourself when
+              you need to.
+            </p>
+          )}
           <div className="dialog-actions start">
-            <button className="btn tonal" onClick={() => api.open('workspace').catch((e) => s.toast(e.message, 'error'))}>
-              <FolderOpen size={14} /> Open folder
-            </button>
+            {!browser && (
+              <button className="btn tonal" onClick={() => api.open('workspace').catch((e) => s.toast(e.message, 'error'))}>
+                <FolderOpen size={14} /> Open folder
+              </button>
+            )}
             <button
               className="btn outline"
               onClick={async () => {
@@ -139,20 +149,47 @@ export function Settings() {
         <section className="card-section">
           <h3 className="card-title">Coding agents (MCP)</h3>
           <p className="muted">
-            Register the Personal VA MCP server once and Claude Code or Codex can find your projects, add and update tasks, read docs and log time. Changes
-            show up here instantly. The server works even when this window is closed.
+            {browser
+              ? 'Claude Code and Codex can find your projects, add and update tasks, read docs and log time through the Personal VA MCP server.'
+              : 'Register the Personal VA MCP server once and Claude Code or Codex can find your projects, add and update tasks, read docs and log time. Changes show up here instantly. The server works even when this window is closed.'}
           </p>
+          {browser && (
+            <>
+              <p className="muted small">
+                Agents run on your computer, so they connect through the MCP server that comes with the desktop app. Install it, open this same workspace folder
+                there once, and connect Claude Code or Codex from its Settings. Tasks they add show up here too, since both read the same folder.
+              </p>
+              <div className="dialog-actions start">
+                <a className="btn tonal" href={DOWNLOAD_URL} target="_blank" rel="noopener">
+                  <Download size={14} /> Get the Windows app
+                </a>
+                <a className="btn text" href={REPO_URL} target="_blank" rel="noopener">
+                  Run from source
+                </a>
+              </div>
+            </>
+          )}
           {mcp && (
             <>
               {!mcp.scriptExists && <p className="error-text">The MCP script was not found at {mcp.script}. Run "npm run build" first.</p>}
               <div className="agent-list">
                 {mcp.clients.map((c) => (
-                  <AgentRow key={c.id} client={c} onDone={(nc) => setMcp({ ...mcp, clients: mcp.clients.map((x) => (x.id === nc.id ? nc : x)) })} />
+                  <AgentRow
+                    key={c.id}
+                    client={c}
+                    onDone={(nc) =>
+                      setMcp({
+                        ...mcp,
+                        clients: mcp.clients.map((x) => (x.id === nc.id ? nc : x)),
+                      })
+                    }
+                  />
                 ))}
               </div>
               <p className="muted small">
-                Try it: in Claude Code, say “Add a task{s.projects[0] ? ` to ${s.projects[0].name}` : ''} for Wednesday: write the release notes”. Run from a
-                project's codebase folder, the agent picks that project by itself.
+                Try it: in Claude Code, say “Add a task
+                {s.projects[0] ? ` to ${s.projects[0].name}` : ''} for Wednesday: write the release notes”. Run from a project's codebase folder, the agent
+                picks that project by itself.
               </p>
               <details className="manual-setup">
                 <summary>
@@ -170,9 +207,11 @@ export function Settings() {
         <section className="card-section">
           <h3 className="card-title">Install</h3>
           <p className="muted small">
-            {s.app?.desktop
-              ? 'You are using the desktop app. The same workspace is also available in Chrome at http://localhost:4777 while the app runs, and can be installed from there as a PWA.'
-              : 'In Chrome, use the install icon in the address bar to add Personal VA as an app. The desktop build bundles this runtime so nothing needs starting by hand.'}
+            {browser
+              ? 'Install Personal VA as an app from the install icon in Chrome’s address bar. It opens in its own window and remembers your workspace folder.'
+              : s.app?.desktop
+                ? 'You are using the desktop app. The same workspace is also available in Chrome at http://localhost:4777 while the app runs, and can be installed from there as a PWA.'
+                : 'In Chrome, use the install icon in the address bar to add Personal VA as an app. The desktop build bundles this runtime so nothing needs starting by hand.'}
           </p>
         </section>
       </div>

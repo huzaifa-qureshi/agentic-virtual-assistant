@@ -1,7 +1,7 @@
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { writeFileAtomic } from './fsutil';
+import { writeFileAtomic } from './node-storage';
 
 /** Per-machine app config: which folder is the workspace. Data itself lives in the workspace. */
 export interface AppConfig {

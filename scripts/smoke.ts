@@ -1,16 +1,16 @@
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { Workspace } from '../src/core/workspace';
+import { initWorkspace, openWorkspace } from '../src/core/node-storage';
 
 const root = path.join(os.tmpdir(), 'va-smoke-' + Date.now());
-const ws = await Workspace.init(root, 'Smoke');
+const ws = await initWorkspace(root, 'Smoke');
 const p = await ws.createProject({ name: 'Microtech', codebasePath: root });
 const p2 = await ws.createProject({ name: 'Masters Research' });
 const { task } = await ws.createTask({ projectId: 'microtech', title: 'Implement shipment tracking', plannedDate: 'wednesday', priority: 'high' });
 const dup = await ws.createTask({ projectId: 'MIC', title: 'implement shipment tracking!' }, { dedupe: true });
 // concurrent creates must get unique ids
-const many = await Promise.all(Array.from({ length: 8 }, (_, i) => new Workspace(root).createTask({ projectId: 'microtech', title: 'T' + i })));
+const many = await Promise.all(Array.from({ length: 8 }, (_, i) => openWorkspace(root).createTask({ projectId: 'microtech', title: 'T' + i })));
 const ids = new Set(many.map((m) => m.task.id));
 await ws.updateTask(task.id, { status: 'done' });
 const moved = await ws.updateTask('MIC-3', { projectId: p2.id, deadline: 'tomorrow' });

@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
-import { Workspace } from '../core/workspace';
+import type { Workspace } from '../core/workspace';
+import { initWorkspace, isWorkspaceDir, openWorkspace } from '../core/node-storage';
 import { readConfig, writeConfig, DEFAULT_PORT } from '../core/config';
 import { toDateKey } from '../core/dates';
 import { listClaudeSessions } from './claude';
@@ -28,7 +29,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const host = opts.host ?? '127.0.0.1';
 
   let ws: Workspace | null = null;
-  if (cfg.workspacePath && (await Workspace.isWorkspace(cfg.workspacePath))) ws = new Workspace(cfg.workspacePath);
+  if (cfg.workspacePath && (await isWorkspaceDir(cfg.workspacePath))) ws = openWorkspace(cfg.workspacePath);
 
   // ---------- live updates (SSE) ----------
   const clients = new Set<Response>();
@@ -106,7 +107,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     await fsp.mkdir(target, { recursive: true });
     const st = await fsp.stat(target);
     if (!st.isDirectory()) throw httpError(400, 'That path is a file, not a folder.');
-    ws = await Workspace.init(target, req.body?.name);
+    ws = await initWorkspace(target, req.body?.name);
     const c = await readConfig();
     await writeConfig({ workspacePath: ws.root, recentWorkspaces: [ws.root, ...c.recentWorkspaces.filter((p) => p !== ws!.root)].slice(0, 8) });
     watch();

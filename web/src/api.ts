@@ -1,6 +1,28 @@
 import type { ActiveTimer, DocInfo, Priority, Project, ProjectLink, Task, TaskStatus, TimeEntry, WorkspaceSettings } from '../../src/core/types';
+import { browserApi } from './browser/backend';
 
 export type { ActiveTimer, DocInfo, Priority, Project, ProjectLink, Task, TaskStatus, TimeEntry, WorkspaceSettings };
+
+/**
+ * Where the data comes from:
+ * - runtime: the local Personal VA runtime (desktop app, `npm start`) serves this page and its /api.
+ * - browser: the page is hosted (e.g. on Vercel); Chrome reads and writes a folder the user granted.
+ */
+export type Mode = 'runtime' | 'browser';
+
+function detectMode(): Mode {
+  const forced = new URLSearchParams(location.search).get('mode');
+  if (forced === 'browser' || forced === 'runtime') sessionStorage.setItem('va.mode', forced);
+  const saved = sessionStorage.getItem('va.mode');
+  if (saved === 'browser' || saved === 'runtime') return saved;
+  if (window.vaDesktop) return 'runtime';
+  return /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) ? 'runtime' : 'browser';
+}
+
+export const MODE: Mode = detectMode();
+
+/** Chrome and Edge on desktop can open local folders; Firefox, Safari and mobile browsers cannot. */
+export const BROWSER_SUPPORTED = typeof window.showDirectoryPicker === 'function';
 
 export interface AppState {
   configured: boolean;
@@ -9,6 +31,9 @@ export interface AppState {
   desktop: boolean;
   platform: string;
   today: string;
+  mode: Mode;
+  /** Browser mode: a remembered folder that needs a click to allow access again. */
+  reconnect?: string | null;
 }
 
 export interface ClaudeSession {
@@ -37,6 +62,24 @@ export interface McpInfo {
   json: string;
 }
 
+export type OpenKind = 'vscode' | 'folder' | 'terminal' | 'claude' | 'url' | 'workspace';
+export interface OpenResult {
+  ok: boolean;
+  /** Shown to the user, e.g. when the browser copied a command instead of running it. */
+  message?: string;
+}
+
+export interface LiveHandlers {
+  /** Connected (again): reload if we were offline. */
+  hello: () => void;
+  /** Files in the workspace changed (UI, an agent, or a hand edit). */
+  change: () => void;
+  /** The workspace itself was switched or closed. */
+  workspace: () => void;
+  /** Lost the connection. */
+  offline: () => void;
+}
+
 export class ApiError extends Error {
   status: number;
   constructor(message: string, status: number) {
@@ -63,15 +106,19 @@ async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
 }
 
 const enc = encodeURIComponent;
+const browserOnly = () => Promise.reject(new Error('Only available when Personal VA runs in the browser.'));
 
-export const api = {
-  state: () => req<AppState>('GET', '/state'),
+const httpApi = {
+  state: () => req<AppState>('GET', '/state').then((s) => ({ ...s, mode: 'runtime' as Mode })),
   selectWorkspace: (path: string, name?: string) => req<{ workspace: AppState['workspace'] }>('POST', '/workspace/select', { path, name }),
   closeWorkspace: () => req('POST', '/workspace/close', {}),
+  /** Browser mode: pick a folder with Chrome's picker and make it the workspace. */
+  chooseWorkspaceFolder: (): Promise<boolean> => browserOnly(),
+  /** Browser mode: allow access again to a remembered folder (needs a click). */
+  reconnectWorkspace: (_name?: string): Promise<boolean> => browserOnly(),
   pickFolder: (title?: string, startPath?: string) => req<{ path: string | null }>('POST', '/system/pick-folder', { title, startPath }),
-  open: (kind: 'vscode' | 'folder' | 'terminal' | 'claude' | 'url' | 'workspace', target?: string, extra?: { sessionId?: string; mode?: 'new' | 'continue' | 'resume' }) =>
-    req('POST', '/system/open', { kind, target, ...extra }),
-  pathExists: (p: string) => req<{ exists: boolean; kind: 'folder' | 'file' | null }>('GET', `/system/path-exists?path=${enc(p)}`),
+  open: (kind: OpenKind, target?: string, extra?: { sessionId?: string; mode?: 'new' | 'continue' | 'resume' }) =>
+    req<OpenResult>('POST', '/system/open', { kind, target, ...extra }),
   mcpInfo: () => req<McpInfo>('GET', '/mcp-info'),
   mcpRegister: (client: McpClientStatus['id']) => req<McpClientStatus>('POST', '/mcp-register', { client }),
 
@@ -101,4 +148,32 @@ export const api = {
   entries: (from: string, to: string) => req<TimeEntry[]>('GET', `/time/entries?from=${from}&to=${to}`),
   addEntry: (e: Partial<TimeEntry> & { projectId: string; start: string; end: string }) => req<TimeEntry>('POST', '/time/entries', e),
   deleteEntry: (id: string) => req('DELETE', `/time/entries/${enc(id)}`),
+
+  /** Live updates over server-sent events; reconnects by itself. */
+  subscribe(h: LiveHandlers): () => void {
+    let es: EventSource | null = null;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    let closed = false;
+    const connect = () => {
+      es = new EventSource('/api/events');
+      es.addEventListener('hello', () => h.hello());
+      es.addEventListener('change', () => h.change());
+      es.addEventListener('workspace', () => h.workspace());
+      es.onerror = () => {
+        es?.close();
+        h.offline();
+        if (!closed) retry = setTimeout(connect, 2000);
+      };
+    };
+    connect();
+    return () => {
+      closed = true;
+      es?.close();
+      if (retry) clearTimeout(retry);
+    };
+  },
 };
+
+export type Api = typeof httpApi;
+
+export const api: Api = MODE === 'browser' ? browserApi : httpApi;
