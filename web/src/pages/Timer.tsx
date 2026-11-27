@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Pause, Play, Plus, Square, Trash2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, Pause, Play, Plus, Square, Trash2 } from 'lucide-react';
 import { api, type TimeEntry } from '../api';
 import { useStore, useTick } from '../store';
 import { useLocation } from '../router';
@@ -81,9 +81,13 @@ export function Timer() {
   const days = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
   const weekEnd = days[6];
 
+  const visible = useMemo(() => new Set(s.projects.map((p) => p.id)), [s.projects]);
   useEffect(() => {
-    api.entries(weekStart, weekEnd).then(setEntries, () => setEntries([]));
-  }, [weekStart, weekEnd, s.revision, s.timer]);
+    api.entries(weekStart, weekEnd).then(
+      (list) => setEntries(s.spaceId ? list.filter((e) => visible.has(e.projectId)) : list),
+      () => setEntries([]),
+    );
+  }, [weekStart, weekEnd, s.revision, s.timer, visible]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Include the live segment so the chart moves while the timer runs.
   useTick(!!s.timer?.running, 30_000);
@@ -92,7 +96,7 @@ export function Timer() {
     const t = s.timer;
     if (t?.running && t.segmentStart) {
       const d = toDateKey(new Date(t.segmentStart));
-      if (d >= weekStart && d <= weekEnd) list.push({ id: 'live', projectId: t.projectId, taskId: t.taskId, start: t.segmentStart, end: new Date().toISOString(), note: '', source: 'live' });
+      if (d >= weekStart && d <= weekEnd && (!s.spaceId || visible.has(t.projectId))) list.push({ id: 'live', projectId: t.projectId, taskId: t.taskId, start: t.segmentStart, end: new Date().toISOString(), note: '', source: 'live' });
     }
     return list;
   }, [entries, s.timer, weekStart, weekEnd, s.revision]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -118,9 +122,6 @@ export function Timer() {
   const workedDays = days.filter((d) => dayTotal(d) > 0).length;
   const legendProjects = projectOrder.filter((id) => totals.get(id));
 
-  const taskTotals = new Map<string, number>();
-  for (const e of all) if (e.taskId) taskTotals.set(e.taskId, (taskTotals.get(e.taskId) ?? 0) + entryMs(e));
-  const topTasks = [...taskTotals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6);
 
   const color = (pid: string) => projectTone(s.project(pid)?.color ?? '#888', s.dark).accent;
   const gridHours = Math.ceil(maxDay / 3_600_000);
@@ -233,31 +234,186 @@ export function Timer() {
           )}
         </div>
 
-        <div className="two-col">
-          <div className="sheet-card">
-            <h3 className="card-title">Where the time went</h3>
-            {!legendProjects.length && <p className="muted small">No time tracked this week.</p>}
-            {legendProjects
-              .slice()
-              .sort((a, b) => (totals.get(b) ?? 0) - (totals.get(a) ?? 0))
-              .map((pid) => {
-                const ms = totals.get(pid) ?? 0;
-                return (
-                  <div key={pid} className="dist-row">
-                    <span className="dist-name">{s.project(pid)?.name}</span>
-                    <div className="dist-track">
-                      <span className="dist-fill" style={{ width: `${(ms / weekTotal) * 100}%`, background: color(pid) }} />
-                    </div>
-                    <span className="dist-val">{formatDuration(ms)}</span>
-                    <span className="dist-pct muted">{Math.round((ms / weekTotal) * 100)}%</span>
-                  </div>
-                );
-              })}
+        <Report color={color} />
+      </div>
+      {adding && <AddEntry onClose={() => setAdding(false)} />}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Report: time for a project (or all) over any date range, with CSV export.
+
+type Preset = 'this-week' | 'last-week' | 'last-2-weeks' | 'last-4-weeks' | 'this-month' | 'last-month' | 'custom';
+
+const PRESETS: Array<{ value: Preset; label: string }> = [
+  { value: 'this-week', label: 'This week' },
+  { value: 'last-week', label: 'Last week' },
+  { value: 'last-2-weeks', label: 'Last 2 weeks' },
+  { value: 'last-4-weeks', label: 'Last 4 weeks' },
+  { value: 'this-month', label: 'This month' },
+  { value: 'last-month', label: 'Last month' },
+  { value: 'custom', label: 'Custom' },
+];
+
+function presetRange(p: Preset, today: string): [string, string] {
+  const wk = startOfWeek(today);
+  const d = fromDateKey(today);
+  const monthStart = toDateKey(new Date(d.getFullYear(), d.getMonth(), 1));
+  switch (p) {
+    case 'last-week':
+      return [addDays(wk, -7), addDays(wk, -1)];
+    case 'last-2-weeks':
+      return [addDays(today, -13), today];
+    case 'last-4-weeks':
+      return [addDays(today, -27), today];
+    case 'this-month':
+      return [monthStart, today];
+    case 'last-month':
+      return [toDateKey(new Date(d.getFullYear(), d.getMonth() - 1, 1)), addDays(monthStart, -1)];
+    default:
+      return [wk, today];
+  }
+}
+
+const shortDate = (k: string) => fromDateKey(k).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+
+function csvCell(v: string | number) {
+  const t = String(v);
+  return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+}
+
+function Report({ color }: { color: (pid: string) => string }) {
+  const s = useStore();
+  const [projectId, setProjectId] = useState('');
+  const [preset, setPreset] = useState<Preset>('this-week');
+  const [[from, to], setRange] = useState(() => presetRange('this-week', s.today));
+  const [entries, setEntries] = useState<TimeEntry[]>([]);
+  useTick(!!s.timer?.running, 30_000);
+
+  const choosePreset = (p: Preset) => {
+    setPreset(p);
+    if (p !== 'custom') setRange(presetRange(p, s.today));
+  };
+  const setDate = (which: 0 | 1, v: string) => {
+    if (!v) return;
+    setPreset('custom');
+    setRange(([a, b]) => {
+      const next: [string, string] = which === 0 ? [v, b] : [a, v];
+      return next[0] > next[1] ? [next[1], next[0]] : next;
+    });
+  };
+
+  const visible = useMemo(() => new Set(s.projects.map((p) => p.id)), [s.projects]);
+  useEffect(() => {
+    api.entries(from, to).then(setEntries, () => setEntries([]));
+  }, [from, to, s.revision, s.timer]);
+
+  const rows = useMemo(() => {
+    const list = entries.filter((e) => (projectId ? e.projectId === projectId : !s.spaceId || visible.has(e.projectId)));
+    const t = s.timer;
+    if (t?.running && t.segmentStart) {
+      const d = toDateKey(new Date(t.segmentStart));
+      const match = projectId ? t.projectId === projectId : !s.spaceId || visible.has(t.projectId);
+      if (d >= from && d <= to && match) list.push({ id: 'live', projectId: t.projectId, taskId: t.taskId, start: t.segmentStart, end: new Date().toISOString(), note: 'Running now', source: 'live' });
+    }
+    return list.sort((a, b) => b.start.localeCompare(a.start));
+  }, [entries, projectId, s.spaceId, visible, s.timer, from, to, s.revision]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const total = rows.reduce((a, e) => a + entryMs(e), 0);
+  const days = new Set(rows.map((e) => toDateKey(new Date(e.start)))).size;
+  const byProject = new Map<string, number>();
+  const byTask = new Map<string, number>();
+  for (const e of rows) {
+    byProject.set(e.projectId, (byProject.get(e.projectId) ?? 0) + entryMs(e));
+    const key = e.taskId ?? '';
+    byTask.set(key, (byTask.get(key) ?? 0) + entryMs(e));
+  }
+  const projects = [...byProject.entries()].sort((a, b) => b[1] - a[1]);
+  const tasks = [...byTask.entries()].sort((a, b) => b[1] - a[1]);
+  const project = s.project(projectId);
+  const taskTitle = (id: string | null) => (id ? s.tasks.find((x) => x.id === id)?.title ?? id : '');
+
+  const exportCsv = () => {
+    const head = ['Date', 'Start', 'End', 'Hours', 'Project', 'Task ID', 'Task', 'Note'];
+    const hm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const lines = [...rows]
+      .filter((e) => e.id !== 'live')
+      .reverse()
+      .map((e) => {
+        const st = new Date(e.start);
+        return [toDateKey(st), hm(st), hm(new Date(e.end)), (entryMs(e) / 3_600_000).toFixed(2), s.project(e.projectId)?.name ?? e.projectId, e.taskId ?? '', taskTitle(e.taskId), e.note ?? '']
+          .map(csvCell)
+          .join(',');
+      });
+    const blob = new Blob(['\ufeff' + [head.join(','), ...lines].join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `time-${project?.id ?? 'all'}-${from}_to_${to}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+
+  return (
+    <>
+      <div className="sheet-card report">
+        <div className="report-filters">
+          <select className="select" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+            <option value="">All projects</option>
+            {s.projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <select className="select" value={preset} onChange={(e) => choosePreset(e.target.value as Preset)}>
+            {PRESETS.map((p) => (
+              <option key={p.value} value={p.value}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+          <div className="date-range">
+            <input className="input" type="date" value={from} max={to} onChange={(e) => setDate(0, e.target.value)} />
+            <span className="muted">–</span>
+            <input className="input" type="date" value={to} min={from} onChange={(e) => setDate(1, e.target.value)} />
           </div>
-          <div className="sheet-card">
-            <h3 className="card-title">Top tasks</h3>
-            {!topTasks.length && <p className="muted small">Start a timer from a task card to see per-task time.</p>}
-            {topTasks.map(([tid, ms]) => {
+          <div className="grow" />
+          <button className="btn tonal small" disabled={!rows.some((e) => e.id !== 'live')} onClick={exportCsv}>
+            <Download size={14} /> Export CSV
+          </button>
+        </div>
+        <div className="report-total" style={project ? projectVars(project.color, s.dark) : undefined}>
+          <span className="report-num">{formatDuration(total)}</span>
+          <span className="muted">
+            {project ? <b className="report-project">{project.name}</b> : 'All projects'} · {shortDate(from)} – {shortDate(to)}
+            {rows.length > 0 && ` · ${days} day${days === 1 ? '' : 's'}`}
+          </span>
+        </div>
+      </div>
+
+      <div className="two-col">
+        <div className="sheet-card">
+          <h3 className="card-title">{projectId ? 'By task' : 'Where the time went'}</h3>
+          {!rows.length && <p className="muted small">No time in this range.</p>}
+          {(projectId ? tasks : projects).map(([key, ms]) => (
+            <div key={key || 'none'} className="dist-row">
+              <span className="dist-name">{projectId ? (key ? taskTitle(key) : 'No task') : s.project(key)?.name ?? 'Deleted project'}</span>
+              <div className="dist-track">
+                <span className="dist-fill" style={{ width: `${(ms / (total || 1)) * 100}%`, background: color(projectId || key) }} />
+              </div>
+              <span className="dist-val">{formatDuration(ms)}</span>
+              <span className="dist-pct muted">{Math.round((ms / (total || 1)) * 100)}%</span>
+            </div>
+          ))}
+        </div>
+        <div className="sheet-card">
+          <h3 className="card-title">Top tasks</h3>
+          {!tasks.some(([k]) => k) && <p className="muted small">Start a timer from a task card to see per-task time.</p>}
+          {tasks
+            .filter(([k]) => k)
+            .slice(0, 6)
+            .map(([tid, ms]) => {
               const t = s.tasks.find((x) => x.id === tid);
               return (
                 <button key={tid} className="task-time-row" onClick={() => t && s.setUi({ taskId: tid })}>
@@ -267,62 +423,62 @@ export function Timer() {
                 </button>
               );
             })}
-          </div>
         </div>
+      </div>
 
-        <div className="sheet-card">
-          <h3 className="card-title">Entries</h3>
-          <table className="entries">
-            <thead>
-              <tr>
-                <th>Day</th>
-                <th>Project</th>
-                <th>Task</th>
-                <th>Time</th>
-                <th className="num">Duration</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {[...entries].reverse().map((e) => {
-                const t = e.taskId ? s.tasks.find((x) => x.id === e.taskId) : undefined;
-                const st = new Date(e.start);
-                const en = new Date(e.end);
-                const hm = (d: Date) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-                return (
-                  <tr key={e.id}>
-                    <td>
-                      {weekdayShort(toDateKey(st))} {st.getDate()}
-                    </td>
-                    <td>
-                      <span className="sw" style={{ background: color(e.projectId) }} /> {s.project(e.projectId)?.name ?? e.projectId}
-                    </td>
-                    <td className="ellipsis">{t?.title ?? e.note ?? ''}</td>
-                    <td className="mono small">
-                      {hm(st)}–{hm(en)}
-                    </td>
-                    <td className="num mono">{formatDuration(entryMs(e))}</td>
-                    <td>
+      <div className="sheet-card">
+        <h3 className="card-title">Entries</h3>
+        <table className="entries">
+          <thead>
+            <tr>
+              <th>Day</th>
+              <th>Project</th>
+              <th>Task</th>
+              <th>Time</th>
+              <th className="num">Duration</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {rows.slice(0, 300).map((e) => {
+              const st = new Date(e.start);
+              const en = new Date(e.end);
+              const hm = (d: Date) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+              return (
+                <tr key={e.id}>
+                  <td>
+                    {weekdayShort(toDateKey(st))} {shortDate(toDateKey(st))}
+                  </td>
+                  <td>
+                    <span className="sw" style={{ background: color(e.projectId) }} /> {s.project(e.projectId)?.name ?? 'Deleted project'}
+                  </td>
+                  <td className="ellipsis">{taskTitle(e.taskId) || e.note || ''}</td>
+                  <td className="mono small">
+                    {hm(st)}–{hm(en)}
+                  </td>
+                  <td className="num mono">{formatDuration(entryMs(e))}</td>
+                  <td>
+                    {e.id !== 'live' && (
                       <button className="icon-btn xs" title="Delete entry" onClick={() => api.deleteEntry(e.id).catch((err) => s.toast(err.message, 'error'))}>
                         <Trash2 size={13} />
                       </button>
-                    </td>
-                  </tr>
-                );
-              })}
-              {!entries.length && (
-                <tr>
-                  <td colSpan={6} className="muted small">
-                    No entries this week.
+                    )}
                   </td>
                 </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+              );
+            })}
+            {!rows.length && (
+              <tr>
+                <td colSpan={6} className="muted small">
+                  No entries in this range.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+        {rows.length > 300 && <p className="muted small">Showing the latest 300 of {rows.length}. Export CSV for all of them.</p>}
       </div>
-      {adding && <AddEntry onClose={() => setAdding(false)} />}
-    </div>
+    </>
   );
 }
 

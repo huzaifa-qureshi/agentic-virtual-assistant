@@ -9,6 +9,9 @@ projects/<project-id>/
   project.md             project metadata (YAML frontmatter) + notes (Markdown body)
   tasks/<KEY-N>.md       one file per task: frontmatter fields + description body
   docs/*.md              project documentation, specs and notes
+  board/board.json       the project board: notes, links, images, files, sections, pinned by the user
+  board/BOARD.md         the board as readable Markdown (regenerated on every change; read this one)
+  board/assets/          files pasted or dropped on the board (inspiration images, videos, PDFs…)
 time/
   YYYY-MM.jsonl          time entries, one JSON object per line
   active.json            the running timer, if any
@@ -37,6 +40,9 @@ and avoid duplicate tasks, so several agents can work at the same time.
   - \`plannedDate\`: the day the work is planned for (YYYY-MM-DD). This is NOT a deadline.
   - \`deadline\`: the hard due date (YYYY-MM-DD), only when one was given.
 - Docs: \`projects/<id>/docs/*.md\`.
+- Board: \`projects/<id>/board/BOARD.md\` lists what the user pinned (inspiration, specs, links) with file paths
+  under \`board/assets/\`. Treat it as context and reference material for the project. Use the MCP tools
+  \`get_board\` / \`add_to_board\` rather than editing board.json by hand.
 
 ## If you must edit files by hand
 

@@ -33,12 +33,17 @@ export interface Storage {
   /** Replace a file so readers never see half of it; creates parent folders. */
   writeAtomic(p: string, text: string): Promise<void>;
   append(p: string, text: string): Promise<void>;
+  /** Binary files (board images, videos, documents). */
+  readBytes(p: string): Promise<Uint8Array>;
+  writeBytes(p: string, data: Uint8Array): Promise<void>;
   /** Entries of a folder; [] when it does not exist. */
   list(dir: string): Promise<StorageEntry[]>;
   mkdirp(dir: string): Promise<void>;
   /** Remove a file; no error when missing. */
   remove(p: string): Promise<void>;
   rename(from: string, to: string): Promise<void>;
+  /** Remove a folder and everything in it; no error when missing. */
+  removeDir(dir: string): Promise<void>;
   /**
    * Run fn while holding the workspace write lock (.va/lock), shared with every other
    * process using the workspace: the app, MCP servers, other browser tabs.

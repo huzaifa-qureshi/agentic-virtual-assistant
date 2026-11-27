@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Plus, Search } from 'lucide-react';
 import { useStore } from '../store';
 import { navigate } from '../router';
@@ -12,6 +12,10 @@ export function Tasks({ projectId }: { projectId?: string }) {
   const [search, setSearch] = useState('');
   const active = s.projects.filter((p) => p.status !== 'archived');
   const current = projectId ? s.project(projectId) : undefined;
+  // A project's board shows that project's space.
+  useEffect(() => {
+    if (current && s.spaceId && s.spaceId !== (current.spaceId ?? null)) s.setSpace(current.spaceId ?? null);
+  }, [current?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="stage tasks-stage" style={current ? projectVars(current.color, s.dark) : undefined}>

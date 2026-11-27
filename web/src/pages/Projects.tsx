@@ -53,7 +53,7 @@ export function ProjectCard({ project }: { project: Project }) {
         <h3>{project.name}</h3>
         <span className="pcard-key mono">{project.key}</span>
       </div>
-      <p className="pcard-summary">{project.summary || (project.codebasePath ? project.codebasePath : 'No summary yet')}</p>
+      <p className="pcard-summary">{project.summary || project.codebasePath || 'No summary yet'}</p>
       <div className="pcard-bottom">
         <button
           className="pill"
@@ -71,8 +71,29 @@ export function ProjectCard({ project }: { project: Project }) {
         {today > 0 && <span>· {today} for today</span>}
         {weekMs > 0 && <span>· {formatDuration(weekMs)} this week</span>}
         <span className="grow" />
-        {project.codebasePath && <Code2 size={14} />}
+        {project.codebases.length > 0 && (
+          <span className="pcard-code" title={project.codebases.map((c) => c.path).join('\n')}>
+            <Code2 size={14} />
+            {project.codebases.length > 1 && project.codebases.length}
+          </span>
+        )}
       </div>
+    </div>
+  );
+}
+
+function ProjectGrid({ projects, onNew }: { projects: Project[]; onNew?: () => void }) {
+  return (
+    <div className="pgrid">
+      {projects.map((p) => (
+        <ProjectCard key={p.id} project={p} />
+      ))}
+      {onNew && (
+        <button className="pcard new" onClick={onNew}>
+          <Plus size={22} />
+          <span>New project</span>
+        </button>
+      )}
     </div>
   );
 }
@@ -81,13 +102,21 @@ export function Projects() {
   const s = useStore();
   const [filter, setFilter] = useState<'active' | 'paused' | 'archived'>('active');
   const list = s.projects.filter((p) => p.status === filter);
+  const space = s.spaces.find((x) => x.id === s.spaceId);
+  const newIn = (spaceId: string | null) => () => s.setUi({ newProject: { spaceId } });
+  // With "All projects" selected and spaces in use, show each space as its own group.
+  const groups =
+    !s.spaceId && s.spaces.length
+      ? [...s.spaces.map((sp) => ({ space: sp, items: list.filter((p) => p.spaceId === sp.id) })), { space: null, items: list.filter((p) => !p.spaceId || !s.spaces.some((x) => x.id === p.spaceId)) }].filter(
+          (g) => g.items.length || filter === 'active',
+        )
+      : null;
   return (
     <div className="stage scroll dotgrid">
       <div className="page">
         <div className="page-head">
           <div>
-            <h1 className="display">Projects</h1>
-            <p className="muted">Each project is a hub: code, Claude sessions, docs, tasks and time.</p>
+            <h1 className="display">{space?.name ?? 'Projects'}</h1>
           </div>
           <div className="page-head-actions">
             <Segmented
@@ -100,22 +129,25 @@ export function Projects() {
                 { value: 'archived', label: 'Archived' },
               ]}
             />
-            <button className="btn filled" onClick={() => s.setUi({ newProject: true })}>
+            <button className="btn filled" onClick={newIn(s.spaceId)}>
               <Plus size={15} /> New project
             </button>
           </div>
         </div>
-        <div className="pgrid">
-          {list.map((p) => (
-            <ProjectCard key={p.id} project={p} />
-          ))}
-          {filter === 'active' && (
-            <button className="pcard new" onClick={() => s.setUi({ newProject: true })}>
-              <Plus size={22} />
-              <span>New project</span>
-            </button>
-          )}
-        </div>
+        {groups ? (
+          groups.map((g) => (
+            <section key={g.space?.id ?? 'none'} className="pgroup">
+              <button className="pgroup-head" onClick={() => g.space && s.setSpace(g.space.id)} disabled={!g.space}>
+                {g.space ? <span className="space-dot" style={projectVars(g.space.color, s.dark)} /> : <span className="space-dot none" />}
+                <h2>{g.space?.name ?? 'No space'}</h2>
+                <span className="pgroup-count">{g.items.length}</span>
+              </button>
+              <ProjectGrid projects={g.items} onNew={filter === 'active' ? newIn(g.space?.id ?? null) : undefined} />
+            </section>
+          ))
+        ) : (
+          <ProjectGrid projects={list} onNew={filter === 'active' ? newIn(s.spaceId) : undefined} />
+        )}
         {filter !== 'active' && !list.length && <p className="muted center">No {filter} projects.</p>}
       </div>
     </div>

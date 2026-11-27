@@ -3,11 +3,15 @@ import {
   PROJECT_STATUSES,
   TASK_STATUSES,
   type ActiveTimer,
+  type Board,
+  type BoardItem,
+  type Codebase,
   type DailyPlan,
   type DocInfo,
   type Priority,
   type Project,
   type ProjectLink,
+  type Space,
   type Task,
   type TaskInput,
   type TaskPatch,
@@ -16,7 +20,8 @@ import {
   type WorkspaceSettings,
 } from './types';
 import { parseMd, shortId, slugify, stringifyMd } from './fsutil';
-import { baseName, joinPath, type Storage } from './storage';
+import { baseName, joinPath, NotFoundError, type Storage } from './storage';
+import { ASSETS_DIR, BOARD_DIR, BOARD_FILE, BOARD_MD, boardMarkdown, emptyBoard, MAX_ASSET_BYTES, normalizeBoard, safeAssetName } from './board';
 import { isDateKey, nowIso, resolveDate, toDateKey } from './dates';
 import { buildDailyPlan } from './daily';
 import { AGENTS_MD, README_MD } from './templates';
@@ -197,7 +202,7 @@ export class Workspace {
       let score = 0;
       let reason = '';
       if (normCwd) {
-        const roots = [p.codebasePath, ...p.links.filter((l) => l.kind !== 'url').map((l) => l.target)].filter(Boolean) as string[];
+        const roots = [...p.codebases.map((c) => c.path), ...p.links.filter((l) => l.kind !== 'url').map((l) => l.target)].filter(Boolean);
         for (const r of roots) {
           const nr = normPath(r);
           if (normCwd === nr || normCwd.startsWith(nr + '/')) {
@@ -237,6 +242,11 @@ export class Workspace {
     notes?: string;
     color?: string;
     codebasePath?: string | null;
+    /** Several code folders: paths, or { label, path }. */
+    codebases?: Array<string | Partial<Codebase>>;
+    /** Space id or name; a name that doesn't exist yet creates the space. */
+    space?: string | null;
+    spaceId?: string | null;
     links?: ProjectLink[];
     key?: string;
   }): Promise<Project> {
@@ -244,6 +254,9 @@ export class Workspace {
     if (!name) throw new Error('Project name is required.');
     return this.lock(async () => {
       const existing = await this.listProjects();
+      const spaceRef = input.spaceId ?? input.space;
+      const spaceId = spaceRef ? (await this.resolveSpace(spaceRef, true))!.id : null;
+      const codebases = normalizeCodebases(input.codebases ?? (input.codebasePath ? [input.codebasePath] : []));
       let id = slugify(name);
       for (let i = 2; existing.some((p) => p.id === id); i++) id = `${slugify(name)}-${i}`;
       const key = uniqueKey(input.key || makeKey(name), existing.map((p) => p.key));
@@ -256,7 +269,9 @@ export class Workspace {
         notes: input.notes ?? '',
         color: input.color || PROJECT_COLORS[existing.length % PROJECT_COLORS.length],
         status: 'active',
-        codebasePath: input.codebasePath?.trim() || null,
+        codebases,
+        codebasePath: codebases[0]?.path ?? null,
+        spaceId,
         links: (input.links ?? []).map(normalizeLink).filter(Boolean) as ProjectLink[],
         claudeSessionId: null,
         canvas: {},
@@ -280,7 +295,15 @@ export class Workspace {
       if (patch.notes !== undefined) next.notes = String(patch.notes);
       if (patch.color !== undefined) next.color = String(patch.color);
       if (patch.status !== undefined && PROJECT_STATUSES.includes(patch.status)) next.status = patch.status;
-      if (patch.codebasePath !== undefined) next.codebasePath = patch.codebasePath ? String(patch.codebasePath).trim() : null;
+      if (patch.codebases !== undefined) {
+        next.codebases = normalizeCodebases(patch.codebases ?? []);
+      } else if (patch.codebasePath !== undefined) {
+        // Older callers set a single path: it becomes (or replaces) the first codebase.
+        const p = patch.codebasePath ? String(patch.codebasePath).trim() : '';
+        next.codebases = p ? normalizeCodebases([{ ...(cur.codebases[0] ?? {}), path: p, label: '' }, ...cur.codebases.slice(1)]) : cur.codebases.slice(1);
+      }
+      next.codebasePath = next.codebases[0]?.path ?? null;
+      if (patch.spaceId !== undefined) next.spaceId = patch.spaceId ? (await this.resolveSpace(patch.spaceId, false))?.id ?? null : null;
       if (patch.links !== undefined) next.links = (patch.links ?? []).map(normalizeLink).filter(Boolean) as ProjectLink[];
       if (patch.claudeSessionId !== undefined) next.claudeSessionId = patch.claudeSessionId || null;
       if (patch.canvas !== undefined) next.canvas = { ...cur.canvas, ...patch.canvas };
@@ -294,6 +317,214 @@ export class Workspace {
   private async writeProject(p: Project) {
     const { notes, id: _id, ...data } = p;
     await this.fs.writeAtomic(this.projectFile(p.id), stringifyMd({ id: p.id, ...data }, notes));
+  }
+
+  /**
+   * Deletes a project: its folder (project.md, tasks, docs) moves to .va/trash/projects, so it
+   * can be recovered by hand. A timer running on it is stopped first; logged time stays in the timesheets.
+   */
+  async deleteProject(ref: string): Promise<{ id: string; tasks: number }> {
+    const project = await this.requireProject(ref);
+    const timer = await this.getTimer();
+    if (timer?.projectId === project.id) await this.stopTimer('app');
+    return this.lock(async () => {
+      const from = this.projectDir(project.id);
+      const to = joinPath(this.vaDir, 'trash', 'projects', `${project.id}.${Date.now()}`);
+      let tasks = 0;
+      const move = async (dir: string) => {
+        for (const ent of await this.fs.list(dir)) {
+          const rel = joinPath(dir, ent.name);
+          if (ent.kind === 'dir') await move(rel);
+          else {
+            if (dir === this.tasksDir(project.id) && ent.name.endsWith('.md')) tasks++;
+            await this.fs.rename(rel, joinPath(to, rel.slice(from.length + 1)));
+          }
+        }
+      };
+      await move(from);
+      await this.fs.removeDir(from);
+      return { id: project.id, tasks };
+    });
+  }
+
+  // ---------- spaces ----------
+  private readonly spacesFile = '.va/spaces.json';
+
+  async listSpaces(): Promise<Space[]> {
+    try {
+      const raw = JSON.parse(await this.fs.readText(this.spacesFile));
+      return (Array.isArray(raw) ? raw : [])
+        .filter((x) => x && typeof x.id === 'string' && typeof x.name === 'string')
+        .map((x, i) => ({ id: x.id, name: x.name, color: typeof x.color === 'string' ? x.color : PROJECT_COLORS[i % PROJECT_COLORS.length] }));
+    } catch {
+      return [];
+    }
+  }
+
+  private async writeSpaces(spaces: Space[]) {
+    await this.fs.writeAtomic(this.spacesFile, JSON.stringify(spaces, null, 2));
+  }
+
+  /** Find a space by id or name (case-insensitive); with create, a new name makes a new space. Call inside the lock. */
+  private async resolveSpace(ref: string, create: boolean): Promise<Space | null> {
+    const spaces = await this.listSpaces();
+    const q = ref.trim().toLowerCase();
+    const hit = spaces.find((x) => x.id === ref || x.name.toLowerCase() === q);
+    if (hit || !create || !q) return hit ?? null;
+    const space = newSpace(ref.trim(), spaces);
+    await this.writeSpaces([...spaces, space]);
+    return space;
+  }
+
+  async createSpace(name: string, color?: string): Promise<Space> {
+    const n = name?.trim();
+    if (!n) throw new Error('Space name is required.');
+    return this.lock(async () => {
+      const spaces = await this.listSpaces();
+      const dup = spaces.find((x) => x.name.toLowerCase() === n.toLowerCase());
+      if (dup) return dup;
+      const space = newSpace(n, spaces, color);
+      await this.writeSpaces([...spaces, space]);
+      return space;
+    });
+  }
+
+  async updateSpace(id: string, patch: Partial<Omit<Space, 'id'>>): Promise<Space> {
+    return this.lock(async () => {
+      const spaces = await this.listSpaces();
+      const i = spaces.findIndex((x) => x.id === id);
+      if (i < 0) throw new Error('Space not found.');
+      const next = { ...spaces[i], ...(patch.name?.trim() ? { name: patch.name.trim() } : {}), ...(patch.color ? { color: patch.color } : {}) };
+      spaces[i] = next;
+      await this.writeSpaces(spaces);
+      return next;
+    });
+  }
+
+  // ---------- board (projects/<id>/board) ----------
+  private boardPath(projectId: string, file = '') {
+    return joinPath(this.projectDir(projectId), BOARD_DIR, file);
+  }
+
+  /** Path of a board file relative to the workspace root, e.g. projects/microtech/board/assets/shot.png. */
+  boardFilePath(projectId: string, file: string) {
+    if (!isSafeBoardFile(file)) throw new Error('Invalid board file.');
+    return this.boardPath(projectId, file);
+  }
+
+  async getBoard(ref: string): Promise<Board> {
+    return this.readBoard(await this.requireProject(ref));
+  }
+
+  private async readBoard(p: Project): Promise<Board> {
+    let text: string;
+    try {
+      text = await this.fs.readText(this.boardPath(p.id, BOARD_FILE));
+    } catch (err) {
+      if (err instanceof NotFoundError || (err as any)?.code === 'ENOENT') return emptyBoard({}); // card sizes changed with the board, so the old canvas layout starts fresh
+      throw err;
+    }
+    // A board that doesn't parse is never overwritten: better to stop than lose someone's pins.
+    return normalizeBoard(JSON.parse(text), {});
+  }
+
+  private async writeBoard(p: Project, board: Board): Promise<Board> {
+    board.updatedAt = nowIso();
+    await this.fs.writeAtomic(this.boardPath(p.id, BOARD_FILE), JSON.stringify(board, null, 2));
+    await this.fs.writeAtomic(this.boardPath(p.id, BOARD_MD), boardMarkdown(board, { projectName: p.name, assetPath: (f) => f }));
+    return board;
+  }
+
+  /** Pin items on the board. Files of items that were deleted earlier are brought back from the trash (undo). */
+  async addBoardItems(ref: string, items: Array<Partial<BoardItem> & { type: BoardItem['type'] }>, createdBy = 'user'): Promise<{ board: Board; added: BoardItem[] }> {
+    const p = await this.requireProject(ref);
+    return this.lock(async () => {
+      const board = await this.readBoard(p);
+      let z = board.items.reduce((m, i) => Math.max(m, i.z), 0);
+      const added: BoardItem[] = [];
+      for (const raw of items) {
+        if (raw.file) {
+          if (!isSafeBoardFile(raw.file)) throw new Error('Invalid board file.');
+          const live = this.boardPath(p.id, raw.file);
+          const trashed = joinPath(this.vaDir, 'trash', 'board', p.id, baseName(raw.file));
+          if (!(await this.exists(live)) && (await this.exists(trashed))) await this.fs.rename(trashed, live);
+        }
+        const item: BoardItem = {
+          ...raw,
+          id: raw.id && !board.items.some((i) => i.id === raw.id) ? raw.id : shortId('b_'),
+          type: raw.type,
+          x: Math.round(raw.x ?? 0),
+          y: Math.round(raw.y ?? 0),
+          w: Math.round(raw.w ?? 240),
+          h: Math.round(raw.h ?? 160),
+          z: raw.type === 'section' ? 0 : ++z,
+          createdAt: raw.createdAt ?? nowIso(),
+          createdBy: raw.createdBy ?? createdBy,
+        };
+        board.items.push(item);
+        added.push(item);
+      }
+      return { board: await this.writeBoard(p, board), added };
+    });
+  }
+
+  /** Move, resize or edit items, and/or move the built-in cards. */
+  async patchBoard(ref: string, patch: { items?: Array<Partial<BoardItem> & { id: string }>; nodes?: Board['nodes'] }): Promise<Board> {
+    const p = await this.requireProject(ref);
+    return this.lock(async () => {
+      const board = await this.readBoard(p);
+      for (const ch of patch.items ?? []) {
+        const it = board.items.find((i) => i.id === ch.id);
+        if (!it) continue;
+        for (const k of ['x', 'y', 'w', 'h', 'z'] as const) if (typeof ch[k] === 'number' && Number.isFinite(ch[k])) it[k] = Math.round(ch[k]!);
+        for (const k of ['color', 'text', 'url', 'name', 'meta'] as const) if (ch[k] !== undefined) (it as any)[k] = ch[k];
+      }
+      if (patch.nodes) board.nodes = { ...board.nodes, ...patch.nodes };
+      return this.writeBoard(p, board);
+    });
+  }
+
+  /** Remove items; their files move to .va/trash/board/<project> (adding the item back restores them). */
+  async removeBoardItems(ref: string, ids: string[]): Promise<Board> {
+    const p = await this.requireProject(ref);
+    return this.lock(async () => {
+      const board = await this.readBoard(p);
+      const gone = board.items.filter((i) => ids.includes(i.id));
+      board.items = board.items.filter((i) => !ids.includes(i.id));
+      for (const it of gone) {
+        if (!it.file || board.items.some((i) => i.file === it.file)) continue;
+        const from = this.boardPath(p.id, it.file);
+        if (await this.exists(from)) await this.fs.rename(from, joinPath(this.vaDir, 'trash', 'board', p.id, baseName(it.file)));
+      }
+      return this.writeBoard(p, board);
+    });
+  }
+
+  /** Store a pasted or dropped file in the board's assets folder. Returns its board-relative path. */
+  async saveBoardAsset(ref: string, name: string, data: Uint8Array): Promise<{ file: string; name: string; size: number }> {
+    if (data.byteLength > MAX_ASSET_BYTES) throw new Error('Files up to 100 MB can go on the board.');
+    const p = await this.requireProject(ref);
+    return this.lock(async () => {
+      const dir = this.boardPath(p.id, ASSETS_DIR);
+      const taken = new Set((await this.fs.list(dir)).map((e) => e.name.toLowerCase()));
+      const fileName = safeAssetName(name, taken);
+      const file = `${ASSETS_DIR}/${fileName}`;
+      await this.fs.writeBytes(this.boardPath(p.id, file), data);
+      return { file, name: fileName, size: data.byteLength };
+    });
+  }
+
+  async readBoardAsset(ref: string, file: string): Promise<Uint8Array> {
+    const p = await this.requireProject(ref);
+    return this.fs.readBytes(this.boardFilePath(p.id, file));
+  }
+
+  /** Removes the space; its projects stay, just without a space. */
+  async deleteSpace(id: string): Promise<void> {
+    await this.lock(async () => {
+      await this.writeSpaces((await this.listSpaces()).filter((x) => x.id !== id));
+      for (const p of await this.listProjects()) if (p.spaceId === id) await this.writeProject({ ...p, spaceId: null, updatedAt: nowIso() });
+    });
   }
 
   // ---------- tasks ----------
@@ -614,7 +845,11 @@ function normalizeProject(id: string, doc: { data: any; body: string }): Project
     notes: doc.body ?? '',
     color: typeof d.color === 'string' ? d.color : PROJECT_COLORS[0],
     status: PROJECT_STATUSES.includes(d.status) ? d.status : 'active',
-    codebasePath: typeof d.codebasePath === 'string' && d.codebasePath ? d.codebasePath : null,
+    ...(() => {
+      const codebases = normalizeCodebases(Array.isArray(d.codebases) ? d.codebases : typeof d.codebasePath === 'string' && d.codebasePath ? [d.codebasePath] : []);
+      return { codebases, codebasePath: codebases[0]?.path ?? null };
+    })(),
+    spaceId: typeof d.spaceId === 'string' && d.spaceId ? d.spaceId : null,
     links: Array.isArray(d.links) ? (d.links.map(normalizeLink).filter(Boolean) as ProjectLink[]) : [],
     claudeSessionId: typeof d.claudeSessionId === 'string' && d.claudeSessionId ? d.claudeSessionId : null,
     canvas: d.canvas && typeof d.canvas === 'object' ? d.canvas : {},
@@ -643,6 +878,28 @@ function normalizeTask(id: string, projectId: string, doc: { data: any; body: st
     updatedAt: str(d.updatedAt) ?? str(d.createdAt) ?? new Date(0).toISOString(),
     completedAt: str(d.completedAt) ?? null,
   };
+}
+
+/** Board files live under the board folder; no climbing out of it. */
+function isSafeBoardFile(file: string) {
+  return typeof file === 'string' && /^assets\/[^/\\]+$/.test(file) && !file.includes('..');
+}
+
+function normalizeCodebases(list: Array<string | Partial<Codebase>>): Codebase[] {
+  const out: Codebase[] = [];
+  for (const item of list) {
+    const c = typeof item === 'string' ? { path: item } : item ?? {};
+    const p = String(c.path ?? '').trim();
+    if (!p || out.some((x) => normPath(x.path) === normPath(p))) continue;
+    out.push({ id: String(c.id || shortId('c_')), label: String(c.label || '').trim() || baseName(p) || p, path: p });
+  }
+  return out;
+}
+
+function newSpace(name: string, existing: Space[], color?: string): Space {
+  let id = slugify(name);
+  for (let i = 2; existing.some((x) => x.id === id); i++) id = `${slugify(name)}-${i}`;
+  return { id, name, color: color || PROJECT_COLORS[(existing.length + 2) % PROJECT_COLORS.length] };
 }
 
 function normalizeLink(l: any): ProjectLink | null {

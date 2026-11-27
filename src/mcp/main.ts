@@ -5,7 +5,10 @@ import type { Workspace } from '../core/workspace';
 import { isWorkspaceDir, openWorkspace } from '../core/node-storage';
 import { readConfig } from '../core/config';
 import { addDays, resolveDate, startOfWeek, toDateKey } from '../core/dates';
-import { PRIORITIES, TASK_STATUSES, type Task } from '../core/types';
+import { PRIORITIES, TASK_STATUSES, type BoardItem, type Task } from '../core/types';
+import { IMAGE_EXT, itemsInSection, placeNewItem, VIDEO_EXT } from '../core/board';
+import fsp from 'node:fs/promises';
+import nodePath from 'node:path';
 
 // ---------- workspace resolution ----------
 function argValue(flag: string): string | undefined {
@@ -79,18 +82,21 @@ server.registerTool(
   },
   wrap(async () => {
     const ws = await workspace();
-    const [info, projects, tasks, timer] = await Promise.all([ws.info(), ws.listProjects(), ws.listTasks(), ws.getTimer()]);
+    const [info, projects, tasks, timer, spaces] = await Promise.all([ws.info(), ws.listProjects(), ws.listTasks(), ws.getTimer(), ws.listSpaces()]);
     const plan = await ws.dailyPlan();
+    const spaceName = (id: string | null) => spaces.find((x) => x.id === id)?.name;
     return {
       workspace: info.path,
       today: toDateKey(),
+      spaces: spaces.map((x) => x.name),
       projects: projects.map((p) => ({
         id: p.id,
         key: p.key,
         name: p.name,
         status: p.status,
+        space: spaceName(p.spaceId),
         summary: p.summary || undefined,
-        codebasePath: p.codebasePath,
+        codebases: p.codebases.map((c) => c.path),
         openTasks: tasks.filter((t) => t.projectId === p.id && t.status !== 'done').length,
       })),
       todayPlan: { overdue: plan.overdue.length, today: plan.today.length, inProgress: plan.inProgress.length, dueSoon: plan.dueSoon.length },
@@ -113,7 +119,7 @@ server.registerTool(
     const ws = await workspace();
     const found = await ws.findProjects(query, cwd);
     if (!found.length) return { matches: [], hint: 'No match. Call list_projects, or create_project if this is new work.' };
-    return { matches: found.slice(0, 5).map((f) => ({ id: f.project.id, name: f.project.name, key: f.project.key, codebasePath: f.project.codebasePath, score: f.score, reason: f.reason })) };
+    return { matches: found.slice(0, 5).map((f) => ({ id: f.project.id, name: f.project.name, key: f.project.key, codebases: f.project.codebases.map((c) => c.path), score: f.score, reason: f.reason })) };
   }),
 );
 
@@ -122,9 +128,18 @@ server.registerTool(
   { title: 'List projects', description: 'All projects in the workspace.', inputSchema: { includeArchived: z.boolean().optional() } },
   wrap(async ({ includeArchived }: { includeArchived?: boolean }) => {
     const ws = await workspace();
+    const spaces = await ws.listSpaces();
     return (await ws.listProjects())
       .filter((p) => includeArchived || p.status !== 'archived')
-      .map((p) => ({ id: p.id, key: p.key, name: p.name, status: p.status, summary: p.summary, codebasePath: p.codebasePath }));
+      .map((p) => ({
+        id: p.id,
+        key: p.key,
+        name: p.name,
+        status: p.status,
+        space: spaces.find((x) => x.id === p.spaceId)?.name,
+        summary: p.summary,
+        codebases: p.codebases.map((c) => c.path),
+      }));
   }),
 );
 
@@ -159,14 +174,17 @@ server.registerTool(
       name: z.string(),
       summary: z.string().optional(),
       codebasePath: z.string().optional().describe('Absolute path of the project\'s code folder.'),
+      codebasePaths: z.array(z.string()).optional().describe('Several code folders (e.g. api and web). Use instead of codebasePath.'),
+      space: z.string().optional().describe('Space (group) name, e.g. "Clients". Created if it does not exist.'),
       notes: z.string().optional().describe('Markdown notes.'),
     },
   },
-  wrap(async (args: { name: string; summary?: string; codebasePath?: string; notes?: string }) => {
+  wrap(async ({ codebasePaths, ...args }: { name: string; summary?: string; codebasePath?: string; codebasePaths?: string[]; space?: string; notes?: string }) => {
     const ws = await workspace();
-    const existing = (await ws.findProjects(args.name, args.codebasePath)).find((f) => f.score >= 90);
+    const paths = codebasePaths?.length ? codebasePaths : args.codebasePath ? [args.codebasePath] : [];
+    const existing = (await ws.findProjects(args.name, paths[0])).find((f) => f.score >= 90);
     if (existing) return { project: existing.project, duplicate: true, note: 'A matching project already exists; nothing was created.' };
-    return { project: await ws.createProject(args), duplicate: false };
+    return { project: await ws.createProject({ ...args, codebases: paths }), duplicate: false };
   }),
 );
 
@@ -180,15 +198,106 @@ server.registerTool(
       name: z.string().optional(),
       summary: z.string().optional(),
       notes: z.string().optional(),
-      codebasePath: z.string().nullable().optional(),
+      codebasePath: z.string().nullable().optional().describe('Sets the first code folder.'),
+      codebasePaths: z.array(z.string()).optional().describe('Replaces the whole list of code folders.'),
+      space: z.string().nullable().optional().describe('Move to this space (name or id); null removes it from its space.'),
       claudeSessionId: z.string().nullable().optional().describe('Claude Code session id to resume from the project hub.'),
       status: z.enum(['active', 'paused', 'archived']).optional(),
     },
   },
-  wrap(async ({ project, ...patch }: any) => {
+  wrap(async ({ project, codebasePaths, space, ...patch }: any) => {
     const ws = await workspace();
+    if (codebasePaths) patch.codebases = codebasePaths;
+    if (space !== undefined) patch.spaceId = space ? (await ws.createSpace(space)).id : null;
     const { canvas: _c, ...p } = await ws.updateProject(project, patch);
     return p;
+  }),
+);
+
+// ---------- board ----------
+server.registerTool(
+  'get_board',
+  {
+    title: 'Get project board',
+    description:
+      "What the user pinned on the project's board: notes, links, images, videos and files, grouped by section. Files come with absolute paths you can open (e.g. inspiration screenshots). Use it as context for design and implementation.",
+    inputSchema: { project: z.string().describe('Project id, key or name.') },
+  },
+  wrap(async ({ project }: { project: string }) => {
+    const ws = await workspace();
+    const p = await ws.requireProject(project);
+    const board = await ws.getBoard(p.id);
+    const abs = (file?: string) => (file ? nodePath.join(ws.root, ...ws.boardFilePath(p.id, file).split('/')) : undefined);
+    const view = (i: BoardItem) => ({
+      id: i.id,
+      type: i.type,
+      text: i.text || undefined,
+      url: i.url,
+      title: i.meta?.title,
+      color: i.type === 'swatch' ? i.color : undefined,
+      file: abs(i.file),
+      createdBy: i.createdBy,
+    });
+    const sections = board.items.filter((i) => i.type === 'section');
+    const content = board.items.filter((i) => i.type !== 'section');
+    const used = new Set<string>();
+    return {
+      boardMarkdown: nodePath.join(ws.root, 'projects', p.id, 'board', 'BOARD.md'),
+      sections: sections.map((s) => {
+        const inside = itemsInSection(content, s);
+        inside.forEach((i) => used.add(i.id));
+        return { title: s.text || 'Section', items: inside.map(view) };
+      }),
+      unsorted: content.filter((i) => !used.has(i.id)).map(view),
+    };
+  }),
+);
+
+server.registerTool(
+  'add_to_board',
+  {
+    title: 'Pin to project board',
+    description:
+      "Pin a note, a link, or a local file (screenshot, PDF, video…) on the project's board so the user sees it in the app. Optionally inside a section (created if missing). Give exactly one of note, link or filePath.",
+    inputSchema: {
+      project: z.string().describe('Project id, key or name.'),
+      note: z.string().optional().describe('Markdown text for a note card.'),
+      link: z.string().optional().describe('URL for a link card.'),
+      filePath: z.string().optional().describe('Absolute path of a local file to copy onto the board.'),
+      section: z.string().optional().describe('Section title, e.g. "Inspiration" or "Spec".'),
+    },
+  },
+  wrap(async (args: { project: string; note?: string; link?: string; filePath?: string; section?: string }) => {
+    const ws = await workspace();
+    const p = await ws.requireProject(args.project);
+    const by = agentName();
+    if ([args.note, args.link, args.filePath].filter(Boolean).length !== 1) throw new Error('Give exactly one of note, link or filePath.');
+    let board = await ws.getBoard(p.id);
+    let section: BoardItem | null = null;
+    if (args.section) {
+      section = board.items.find((i) => i.type === 'section' && (i.text ?? '').toLowerCase() === args.section!.toLowerCase()) ?? null;
+      if (!section) {
+        const at = placeNewItem(board, 640, 420);
+        const r = await ws.addBoardItems(p.id, [{ type: 'section', text: args.section, x: at.x, y: at.y, w: 640, h: 420, color: '#4F8EF7' }], by);
+        board = r.board;
+        section = r.added[0];
+      }
+    }
+    let item: Partial<BoardItem> & { type: BoardItem['type'] };
+    if (args.note) item = { type: 'note', text: args.note, color: '#F2C94C', w: 240, h: Math.min(420, 80 + args.note.split('\n').length * 20) };
+    else if (args.link) {
+      if (!/^https?:\/\//i.test(args.link)) throw new Error('Links must start with http(s)://');
+      item = { type: 'link', url: args.link, w: 300, h: 92 };
+    } else {
+      const src = args.filePath!;
+      const data = new Uint8Array(await fsp.readFile(src));
+      const saved = await ws.saveBoardAsset(p.id, nodePath.basename(src), data);
+      const type = IMAGE_EXT.test(src) ? 'image' : VIDEO_EXT.test(src) ? 'video' : 'file';
+      item = { type, file: saved.file, name: saved.name, size: saved.size, w: type === 'file' ? 260 : 360, h: type === 'file' ? 76 : type === 'video' ? 203 : 240 };
+    }
+    const at = placeNewItem(board, item.w!, item.h!, section);
+    const { added } = await ws.addBoardItems(p.id, [{ ...item, ...at }], by);
+    return { added: added[0], section: section?.text, note: 'It shows on the project board in the app right away.' };
   }),
 );
 

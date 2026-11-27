@@ -11,6 +11,8 @@ import { askPermission, getCurrent, getRecent, hasPermission, setCurrent } from 
  */
 
 let ws: Workspace | null = null;
+/** Object URLs for board files, so each file is read once per session. */
+const assetUrls = new Map<string, string>();
 let handle: FileSystemDirectoryHandle | null = null;
 const listeners = new Set<LiveHandlers>();
 
@@ -208,6 +210,29 @@ export const browserApi: Api = {
   projects: () => need().listProjects(),
   createProject: (p) => need().createProject(p as Parameters<Workspace['createProject']>[0]),
   updateProject: (id, p) => need().updateProject(id, p),
+  deleteProject: (id) => need().deleteProject(id),
+  board: (id) => need().getBoard(id),
+  addBoardItems: (id, items) => need().addBoardItems(id, items, 'user'),
+  patchBoard: (id, patch) => need().patchBoard(id, patch),
+  removeBoardItems: (id, ids) => need().removeBoardItems(id, ids),
+  uploadBoardAsset: async (id, file, name) => need().saveBoardAsset(id, name, new Uint8Array(await file.arrayBuffer())),
+  async boardAssetUrl(id, file) {
+    const w = need();
+    const key = `${id}/${file}`;
+    const hit = assetUrls.get(key);
+    if (hit) return hit;
+    const f = await (w.fs as FsaStorage).getFile(w.boardFilePath((await w.requireProject(id)).id, file));
+    const url = URL.createObjectURL(f);
+    assetUrls.set(key, url);
+    return url;
+  },
+  linkPreview: async () => null,
+  gitInfo: async () => ({}),
+
+  spaces: () => need().listSpaces(),
+  createSpace: (name, color) => need().createSpace(name, color),
+  updateSpace: (id, s) => need().updateSpace(id, s),
+  deleteSpace: (id) => need().deleteSpace(id),
   claudeSessions: async () => [],
 
   docs: (id) => need().listDocs(id),

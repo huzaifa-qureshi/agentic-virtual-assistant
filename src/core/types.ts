@@ -15,6 +15,58 @@ export interface ProjectLink {
   kind: 'folder' | 'file' | 'url';
 }
 
+export interface Codebase {
+  id: string;
+  /** Short name shown on the canvas, e.g. "api" (defaults to the folder name). */
+  label: string;
+  path: string;
+}
+
+/** A group of projects, e.g. Clients, Company, Personal. Stored in .va/spaces.json. */
+export interface Space {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export const BOARD_ITEM_TYPES = ['note', 'image', 'video', 'link', 'file', 'section', 'swatch'] as const;
+export type BoardItemType = (typeof BOARD_ITEM_TYPES)[number];
+
+/** Something pinned on a project's board (projects/<id>/board/board.json). */
+export interface BoardItem {
+  id: string;
+  type: BoardItemType;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** Stacking order; sections always sit under everything else. */
+  z: number;
+  /** Note/section tint or swatch color (hex). */
+  color?: string | null;
+  /** Note text, section title, or a caption. */
+  text?: string;
+  /** Link address. */
+  url?: string;
+  /** File on the board, relative to the board folder, e.g. "assets/shot.png". */
+  file?: string;
+  /** Original file name, for file cards. */
+  name?: string;
+  size?: number;
+  /** Cached link preview. */
+  meta?: { title?: string; description?: string; image?: string; site?: string } | null;
+  createdAt: string;
+  createdBy?: string;
+}
+
+export interface Board {
+  version: 1;
+  /** Positions of the built-in cards (codebases, Claude Code, tasks, docs, time, links). */
+  nodes: Record<string, { x: number; y: number }>;
+  items: BoardItem[];
+  updatedAt: string;
+}
+
 export interface Project {
   /** Stable slug, also the folder name under projects/. */
   id: string;
@@ -27,7 +79,12 @@ export interface Project {
   summary: string;
   color: string;
   status: ProjectStatus;
+  /** Code folders of this project (a project can have several: api, web, mobile...). */
+  codebases: Codebase[];
+  /** The first codebase's path; kept for older readers and simple callers. */
   codebasePath: string | null;
+  /** The space this project belongs to (null: not in a space). */
+  spaceId: string | null;
   links: ProjectLink[];
   /** Claude Code session to resume from the project hub. */
   claudeSessionId: string | null;

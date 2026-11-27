@@ -1,7 +1,7 @@
-import type { ActiveTimer, DocInfo, Priority, Project, ProjectLink, Task, TaskStatus, TimeEntry, WorkspaceSettings } from '../../src/core/types';
+import type { ActiveTimer, Board, BoardItem, Codebase, DocInfo, Priority, Project, ProjectLink, Space, Task, TaskStatus, TimeEntry, WorkspaceSettings } from '../../src/core/types';
 import { browserApi } from './browser/backend';
 
-export type { ActiveTimer, DocInfo, Priority, Project, ProjectLink, Task, TaskStatus, TimeEntry, WorkspaceSettings };
+export type { ActiveTimer, Board, BoardItem, Codebase, DocInfo, Priority, Project, ProjectLink, Space, Task, TaskStatus, TimeEntry, WorkspaceSettings };
 
 /**
  * Where the data comes from:
@@ -41,7 +41,26 @@ export interface ClaudeSession {
   title: string;
   updatedAt: string;
   sizeKb: number;
+  /** The codebase folder the session runs in. */
+  path?: string;
+  codebase?: string;
 }
+
+export interface LinkMeta {
+  title?: string;
+  description?: string;
+  image?: string;
+  site?: string;
+}
+
+export interface GitInfo {
+  branch: string | null;
+  commit: string | null;
+  when: string | null;
+}
+
+export type NewBoardItem = Partial<BoardItem> & { type: BoardItem['type'] };
+export type BoardPatch = { items?: Array<Partial<BoardItem> & { id: string }>; nodes?: Board['nodes'] };
 
 export interface McpClientStatus {
   id: 'claude' | 'codex';
@@ -128,6 +147,35 @@ const httpApi = {
   projects: () => req<Project[]>('GET', '/projects'),
   createProject: (p: Partial<Project> & { name: string }) => req<Project>('POST', '/projects', p),
   updateProject: (id: string, p: Partial<Project>) => req<Project>('PATCH', `/projects/${enc(id)}`, p),
+  board: (id: string) => req<Board>('GET', `/projects/${enc(id)}/board`),
+  addBoardItems: (id: string, items: NewBoardItem[]) => req<{ board: Board; added: BoardItem[] }>('POST', `/projects/${enc(id)}/board/items`, { items }),
+  patchBoard: (id: string, patch: BoardPatch) => req<Board>('PATCH', `/projects/${enc(id)}/board`, patch),
+  removeBoardItems: (id: string, ids: string[]) => req<Board>('POST', `/projects/${enc(id)}/board/remove`, { ids }),
+  async uploadBoardAsset(id: string, file: Blob, name: string): Promise<{ file: string; name: string; size: number }> {
+    let res: Response;
+    try {
+      res = await fetch(`/api/projects/${enc(id)}/board/assets?name=${enc(name)}`, {
+        method: 'POST',
+        headers: { 'x-va-client': '1', 'Content-Type': 'application/octet-stream' },
+        body: file,
+      });
+    } catch {
+      throw new ApiError('Cannot reach the Personal VA runtime. Is the app running?', 0);
+    }
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new ApiError(data?.error ?? res.statusText, res.status);
+    return data;
+  },
+  /** A URL an <img> or <video> can load for a board file. */
+  boardAssetUrl: async (id: string, file: string) => `/api/projects/${enc(id)}/board/assets/${enc(file.replace(/^assets\//, ''))}`,
+  linkPreview: (url: string) => req<LinkMeta | null>('GET', `/link-preview?url=${enc(url)}`).catch(() => null),
+  gitInfo: (id: string) => req<Record<string, GitInfo | null>>('GET', `/projects/${enc(id)}/git`).catch(() => ({}) as Record<string, GitInfo | null>),
+  deleteProject: (id: string) => req<{ id: string; tasks: number }>('DELETE', `/projects/${enc(id)}`),
+
+  spaces: () => req<Space[]>('GET', '/spaces'),
+  createSpace: (name: string, color?: string) => req<Space>('POST', '/spaces', { name, color }),
+  updateSpace: (id: string, s: Partial<Space>) => req<Space>('PATCH', `/spaces/${enc(id)}`, s),
+  deleteSpace: (id: string) => req('DELETE', `/spaces/${enc(id)}`),
   claudeSessions: (id: string) => req<ClaudeSession[]>('GET', `/projects/${enc(id)}/claude-sessions`),
 
   docs: (id: string) => req<DocInfo[]>('GET', `/projects/${enc(id)}/docs`),

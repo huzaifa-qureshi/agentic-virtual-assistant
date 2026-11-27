@@ -10,6 +10,8 @@ import { toDateKey } from '../core/dates';
 import { listClaudeSessions } from './claude';
 import { openFolder, openInVsCode, openTerminal, openUrl, pickFolder } from './system';
 import { mcpSetup, registerClient } from './mcpinfo';
+import { linkPreview } from './linkpreview';
+import { gitInfo } from './git';
 
 export interface ServerOptions {
   port?: number;
@@ -170,9 +172,47 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     res.json(p);
   });
   api.patch('/projects/:id', async (req, res) => res.json(await need().updateProject(req.params.id, req.body ?? {})));
+  api.delete('/projects/:id', async (req, res) => res.json(await need().deleteProject(req.params.id)));
   api.get('/projects/:id/claude-sessions', async (req, res) => {
     const p = await need().requireProject(req.params.id);
-    res.json(p.codebasePath ? await listClaudeSessions(p.codebasePath) : []);
+    // Sessions of every codebase, newest first, each tagged with the folder it runs in.
+    const lists = await Promise.all(p.codebases.map(async (c) => (await listClaudeSessions(c.path)).map((x) => ({ ...x, path: c.path, codebase: c.label }))));
+    res.json(lists.flat().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 12));
+  });
+
+  // board
+  api.get('/projects/:id/board', async (req, res) => res.json(await need().getBoard(req.params.id)));
+  api.post('/projects/:id/board/items', async (req, res) => res.json(await need().addBoardItems(req.params.id, req.body?.items ?? [], 'user')));
+  api.patch('/projects/:id/board', async (req, res) => res.json(await need().patchBoard(req.params.id, req.body ?? {})));
+  api.post('/projects/:id/board/remove', async (req, res) => res.json(await need().removeBoardItems(req.params.id, req.body?.ids ?? [])));
+  api.post('/projects/:id/board/assets', express.raw({ type: () => true, limit: '100mb' }), async (req, res) => {
+    const data = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (!data.length) throw httpError(400, 'Empty file.');
+    res.json(await need().saveBoardAsset(req.params.id, String(req.query.name ?? 'file'), new Uint8Array(data)));
+  });
+  api.get('/projects/:id/board/assets/:name', async (req, res) => {
+    const w = need();
+    const p = await w.requireProject(req.params.id);
+    const abs = path.join(w.root, ...w.boardFilePath(p.id, `assets/${req.params.name}`).split('/'));
+    // sendFile handles ranges, so videos can seek.
+    // dotfiles: the workspace itself may sit under a dot-folder; the file name was already checked by boardFilePath.
+    res.sendFile(abs, { dotfiles: 'allow', headers: { 'Cache-Control': 'private, max-age=31536000, immutable' } }, (err) => {
+      if (err && !res.headersSent) res.status(404).json({ error: 'File not found.' });
+    });
+  });
+  api.get('/link-preview', async (req, res) => res.json(await linkPreview(String(req.query.url ?? ''))));
+  api.get('/projects/:id/git', async (req, res) => {
+    const p = await need().requireProject(req.params.id);
+    res.json(Object.fromEntries(await Promise.all(p.codebases.map(async (c) => [c.id, await gitInfo(c.path)] as const))));
+  });
+
+  // spaces
+  api.get('/spaces', async (_req, res) => res.json(await need().listSpaces()));
+  api.post('/spaces', async (req, res) => res.json(await need().createSpace(String(req.body?.name ?? ''), req.body?.color)));
+  api.patch('/spaces/:id', async (req, res) => res.json(await need().updateSpace(req.params.id, req.body ?? {})));
+  api.delete('/spaces/:id', async (req, res) => {
+    await need().deleteSpace(req.params.id);
+    res.json({ ok: true });
   });
 
   // docs

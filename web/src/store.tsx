@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { api, type ActiveTimer, type AppState, type Project, type Task, type TimeEntry, type WorkspaceSettings } from './api';
+import { api, type ActiveTimer, type AppState, type Project, type Space, type Task, type TimeEntry, type WorkspaceSettings } from './api';
 import { ACCENTS, applyTheme, resolveDark } from './theme';
 import { addDays, toDateKey } from './util';
 
@@ -14,15 +14,28 @@ export interface Toast {
 interface Ui {
   taskId: string | null;
   command: boolean;
-  newProject: boolean;
+  /** Open the new-project dialog; an object preselects the space. */
+  newProject: boolean | { spaceId: string | null };
   newTask: null | Partial<Task>;
 }
 
 interface Store {
   status: Status;
   app: AppState | null;
+  /** Projects in the current space (all projects when no space is selected). */
   projects: Project[];
+  /** Every project, whatever space is selected. */
+  allProjects: Project[];
+  /** Tasks of the projects in the current space. */
   tasks: Task[];
+  spaces: Space[];
+  /** Selected space; null shows everything. */
+  spaceId: string | null;
+  setSpace: (id: string | null) => void;
+  createSpace: (name: string) => Promise<Space | null>;
+  renameSpace: (id: string, name: string) => Promise<void>;
+  deleteSpace: (id: string) => Promise<void>;
+  deleteProject: (id: string) => Promise<boolean>;
   timer: ActiveTimer | null;
   settings: WorkspaceSettings;
   recentEntries: TimeEntry[];
@@ -65,6 +78,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [app, setApp] = useState<AppState | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [spaces, setSpaces] = useState<Space[]>([]);
+  const [spaceId, setSpaceId] = useState<string | null>(null);
   const [timer, setTimer] = useState<ActiveTimer | null>(null);
   const [settings, setSettings] = useState<WorkspaceSettings>(cachedTheme);
   const [recentEntries, setRecentEntries] = useState<TimeEntry[]>([]);
@@ -98,8 +113,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(async () => {
     const t = toDateKey();
     setToday(t);
-    const [p, ts, tm, en] = await Promise.all([api.projects(), api.tasks(), api.timer(), api.entries(addDays(t, -34), t)]);
+    const [p, ts, tm, en, sp] = await Promise.all([api.projects(), api.tasks(), api.timer(), api.entries(addDays(t, -34), t), api.spaces()]);
     setProjects(p);
+    setSpaces(sp);
     setTasks(ts);
     setTimer(tm);
     setRecentEntries(en);
@@ -166,6 +182,30 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [today, refresh]);
 
   const project = useCallback((id: string | null | undefined) => projects.find((p) => p.id === id), [projects]);
+
+  // ---------- spaces ----------
+  // The selected space is a per-workspace view preference, kept in this browser.
+  const spaceKey = `va.space:${app?.workspace?.path ?? ''}`;
+  useEffect(() => {
+    setSpaceId(localStorage.getItem(spaceKey) || null);
+  }, [spaceKey]);
+  useEffect(() => {
+    if (spaceId && spaces.length && !spaces.some((x) => x.id === spaceId)) setSpaceId(null);
+  }, [spaces, spaceId]);
+  const setSpace = useCallback(
+    (id: string | null) => {
+      setSpaceId(id);
+      if (id) localStorage.setItem(spaceKey, id);
+      else localStorage.removeItem(spaceKey);
+    },
+    [spaceKey],
+  );
+  const view = useMemo(() => {
+    if (!spaceId) return { projects, tasks, entries: recentEntries };
+    const ps = projects.filter((p) => p.spaceId === spaceId);
+    const ids = new Set(ps.map((p) => p.id));
+    return { projects: ps, tasks: tasks.filter((t) => ids.has(t.projectId)), entries: recentEntries.filter((e) => ids.has(e.projectId)) };
+  }, [spaceId, projects, tasks, recentEntries]);
 
   const createTask = useCallback(
     async (t: Partial<Task> & { title: string; projectId: string }) => {
@@ -256,11 +296,55 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const value: Store = {
     status,
     app,
-    projects,
-    tasks,
+    projects: view.projects,
+    allProjects: projects,
+    tasks: view.tasks,
+    spaces,
+    spaceId,
+    setSpace,
+    createSpace: async (name) => {
+      try {
+        const sp = await api.createSpace(name);
+        setSpaces((xs) => (xs.some((x) => x.id === sp.id) ? xs : [...xs, sp]));
+        return sp;
+      } catch (e) {
+        fail(e);
+        return null;
+      }
+    },
+    renameSpace: async (id, name) => {
+      setSpaces((xs) => xs.map((x) => (x.id === id ? { ...x, name } : x)));
+      try {
+        await api.updateSpace(id, { name });
+      } catch (e) {
+        fail(e);
+      }
+    },
+    deleteSpace: async (id) => {
+      try {
+        await api.deleteSpace(id);
+        setSpaces((xs) => xs.filter((x) => x.id !== id));
+        setProjects((ps) => ps.map((p) => (p.spaceId === id ? { ...p, spaceId: null } : p)));
+        if (spaceId === id) setSpace(null);
+      } catch (e) {
+        fail(e);
+      }
+    },
+    deleteProject: async (id) => {
+      try {
+        await api.deleteProject(id);
+        setProjects((ps) => ps.filter((p) => p.id !== id));
+        setTasks((ts) => ts.filter((t) => t.projectId !== id));
+        setTimer(await api.timer());
+        return true;
+      } catch (e) {
+        fail(e);
+        return false;
+      }
+    },
     timer,
     settings,
-    recentEntries,
+    recentEntries: view.entries,
     dark,
     today,
     revision,

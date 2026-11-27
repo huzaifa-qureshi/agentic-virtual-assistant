@@ -1,4 +1,6 @@
-import { Pause, Play, Search, Settings, Square } from 'lucide-react';
+import { ArrowUpCircle, Pause, Play, Search, Settings, Square } from 'lucide-react';
+import { updates, useUpdates } from '../updates';
+import { SpaceSwitcher } from './SpaceSwitcher';
 import { Link, useLocation } from '../router';
 import { useStore, useTick } from '../store';
 import { cx, formatClock, timerElapsed } from '../util';
@@ -40,6 +42,7 @@ export function TopBar() {
   const crumbProject = (section === 'projects' || section === 'tasks') && parts[1] ? project(parts[1]) : undefined;
   const tp = timer ? project(timer.projectId) : undefined;
   const tt = timer?.taskId ? tasks.find((t) => t.id === timer.taskId) : undefined;
+  const update = useUpdates();
 
   return (
     <header className="topbar">
@@ -48,10 +51,7 @@ export function TopBar() {
           <PixelMark />
         </Link>
         <span className="crumb-sep" />
-        <Link to="/" className="crumb">
-          <span className="crumb-dot" />
-          {app?.workspace?.name ?? 'Workspace'}
-        </Link>
+        <SpaceSwitcher />
         {crumbProject && (
           <>
             <span className="crumb-slash">/</span>
@@ -70,6 +70,11 @@ export function TopBar() {
         </nav>
       </div>
       <div className="topbar-right">
+        {update?.status === 'ready' && (
+          <button className="update-pill" onClick={() => updates.install()} title={`Restart to update from v${update.current} to v${update.version}`}>
+            <ArrowUpCircle size={14} /> Update ready · Restart
+          </button>
+        )}
         {timer && tp && (
           <div className={cx('timer-pill', timer.running && 'running')} style={projectVars(tp.color, dark)}>
             <Link to="/timer" className="timer-pill-main" title={tt ? `${tt.id} ${tt.title}` : tp.name}>

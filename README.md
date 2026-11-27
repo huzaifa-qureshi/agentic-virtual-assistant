@@ -58,6 +58,19 @@ npm run desktop        # same, inside the Electron shell
 npm run dist:win       # Windows installer + portable exe in release/
 ```
 
+**Release a new desktop version** (installed apps update themselves):
+
+1. Bump `"version"` in `package.json` (e.g. `0.2.0` → `0.3.0`). Updates only go to higher versions.
+2. Create a GitHub token with **Contents: read and write** on this repo, and set it for the terminal session:
+   `$env:GH_TOKEN = "<token>"`
+3. `npm run release:win` builds the installer and portable exe and uploads them, with `latest.yml`, to a GitHub release
+   `v<version>`.
+
+Installed apps check GitHub Releases 15 seconds after starting and every 4 hours, download the update in the background,
+and show **Update ready · Restart** (top bar and tray). If you don't restart, it installs the next time the app quits.
+The portable exe doesn't update itself; it links to the latest release instead. The repo (or at least its releases)
+must be public for installed apps to download updates.
+
 **Deploy the web app** (Vercel): `vercel.json` builds only the UI (`npm run build:web` → `dist/web`) and serves it as a
 single-page app. Push to the connected repo and Vercel redeploys.
 

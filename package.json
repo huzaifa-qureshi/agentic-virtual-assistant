@@ -1,7 +1,7 @@
 {
   "name": "personal-va",
   "productName": "Personal VA",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Local-first personal virtual assistant, second brain and work dashboard",
   "main": "electron/main.cjs",
@@ -19,7 +19,8 @@
     "dist:win": "npm run build && electron-builder --win",
     "test:core": "tsx scripts/smoke.ts",
     "test:mcp": "node scripts/mcp-smoke.mjs",
-    "sandbox": "node scripts/sandbox.cjs"
+    "sandbox": "node scripts/sandbox.cjs",
+    "release:win": "npm run build && electron-builder --win --publish always"
   },
   "devDependencies": {
     "@fontsource-variable/inter": "^5.3.0",
@@ -72,10 +73,22 @@
       "oneClick": true,
       "perMachine": false,
       "createDesktopShortcut": true,
-      "shortcutName": "Personal VA"
+      "shortcutName": "Personal VA",
+      "artifactName": "PersonalVA-Setup-${version}.${ext}"
     },
     "portable": {
       "artifactName": "PersonalVA-portable-${version}.exe"
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "huzaifa-qureshi",
+        "repo": "agentic-virtual-assistant",
+        "releaseType": "release"
+      }
+    ]
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

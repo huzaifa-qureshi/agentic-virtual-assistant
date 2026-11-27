@@ -66,6 +66,27 @@ export class FsaStorage implements Storage {
     }
   }
 
+  async readBytes(p: string): Promise<Uint8Array> {
+    return new Uint8Array(await (await (await this.file(p)).getFile()).arrayBuffer());
+  }
+
+  /** The File itself, for showing images and videos through object URLs. */
+  async getFile(p: string): Promise<File> {
+    return (await this.file(p)).getFile();
+  }
+
+  async writeBytes(p: string, data: Uint8Array | Blob): Promise<void> {
+    const fh = await this.file(p, true);
+    const w = await fh.createWritable();
+    try {
+      await w.write(data as any);
+      await w.close();
+    } catch (err) {
+      await w.abort().catch(() => {});
+      throw err;
+    }
+  }
+
   async append(p: string, text: string): Promise<void> {
     const fh = await this.file(p, true);
     const size = (await fh.getFile()).size;
@@ -108,9 +129,20 @@ export class FsaStorage implements Storage {
     }
   }
 
-  /** Workspace files are small text files, so a rename is a copy plus a delete. */
+  async removeDir(p: string): Promise<void> {
+    const segs = this.segs(p);
+    const name = segs.pop();
+    if (!name) return;
+    try {
+      await (await this.dir(segs.join('/'))).removeEntry(name, { recursive: true });
+    } catch (err) {
+      if (!(err instanceof NotFoundError) && !isMissing(err)) throw err;
+    }
+  }
+
+  /** Browsers can't move files between folders here, so a rename is a copy (any file type) plus a delete. */
   async rename(from: string, to: string): Promise<void> {
-    await this.writeAtomic(to, await this.readText(from));
+    await this.writeBytes(to, await (await this.file(from)).getFile());
     await this.remove(from);
   }
 

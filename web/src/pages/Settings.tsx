@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Check, ChevronRight, Copy, Download, FolderOpen, LogOut, Plug } from 'lucide-react';
 import { api, MODE, type McpClientStatus, type McpInfo } from '../api';
 import { DOWNLOAD_URL, REPO_URL } from '../links';
+import { updates, useUpdates, type UpdateState } from '../updates';
 import { useStore } from '../store';
 import { ACCENTS } from '../theme';
 import { cx } from '../util';
@@ -68,6 +69,59 @@ function AgentRow({ client, onDone }: { client: McpClientStatus; onDone: (c: Mcp
         </button>
       )}
     </div>
+  );
+}
+
+function updateText(u: UpdateState): string {
+  switch (u.status) {
+    case 'checking':
+      return 'Checking for updates…';
+    case 'none':
+      return 'You have the latest version.';
+    case 'downloading':
+      return `Downloading v${u.version}… ${u.progress}%`;
+    case 'ready':
+      return `Version ${u.version} is ready. Restart to finish updating.`;
+    case 'error':
+      return "Couldn't check for updates. It tries again automatically.";
+    case 'dev':
+      return 'Running from source: updates come from git, not from releases.';
+    case 'unsupported':
+      return 'The portable version does not update itself. Download the installer to get automatic updates.';
+    default:
+      return 'Updates are checked automatically and installed when you restart.';
+  }
+}
+
+function UpdatesSection() {
+  const u = useUpdates();
+  if (!u) return null;
+  return (
+    <section className="card-section">
+      <h3 className="card-title">About & updates</h3>
+      <div className="kv">
+        <span>Version</span>
+        <b>{u.current}</b>
+      </div>
+      <p className={cx('muted small', u.status === 'error' && 'error-text')} title={u.error ?? undefined}>
+        {updateText(u)}
+      </p>
+      <div className="dialog-actions start">
+        {u.status === 'ready' ? (
+          <button className="btn filled" onClick={() => updates.install()}>
+            Restart and update
+          </button>
+        ) : u.status === 'dev' ? null : u.status === 'unsupported' ? (
+          <button className="btn tonal" onClick={() => updates.openDownloadPage()}>
+            <Download size={14} /> Download installer
+          </button>
+        ) : (
+          <button className="btn tonal" disabled={u.status === 'checking' || u.status === 'downloading'} onClick={() => updates.check()}>
+            Check for updates
+          </button>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -203,6 +257,8 @@ export function Settings() {
             </>
           )}
         </section>
+
+        <UpdatesSection />
 
         <section className="card-section">
           <h3 className="card-title">Install</h3>

@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { FolderOpen } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { FolderOpen, Plus, X } from 'lucide-react';
 import { api, MODE, type Priority } from '../api';
 import { navigate } from '../router';
 import { useStore } from '../store';
@@ -56,22 +56,73 @@ export function ColorPicker({ value, onChange }: { value: string; onChange: (c: 
   );
 }
 
+/** Pick a space: chips for "None" and each space. */
+export function SpaceChips({ value, onChange }: { value: string | null; onChange: (id: string | null) => void }) {
+  const s = useStore();
+  return (
+    <div className="space-chips">
+      <button type="button" className={cx('space-chip', !value && 'on')} onClick={() => onChange(null)}>
+        None
+      </button>
+      {s.spaces.map((sp) => (
+        <button key={sp.id} type="button" className={cx('space-chip', value === sp.id && 'on')} style={projectVars(sp.color, s.dark)} onClick={() => onChange(sp.id)}>
+          <span className="space-dot" />
+          {sp.name}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** One or more code folders. */
+export function CodebaseInputs({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
+  return (
+    <div className="codebase-inputs">
+      {value.map((p, i) => (
+        <div key={i} className="codebase-input">
+          <PathInput value={p} onChange={(v) => onChange(value.map((x, j) => (j === i ? v : x)))} />
+          {value.length > 1 && (
+            <button type="button" className="icon-btn" title="Remove" onClick={() => onChange(value.filter((_, j) => j !== i))}>
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      ))}
+      <button type="button" className="btn text small add-more" onClick={() => onChange([...value, ''])}>
+        <Plus size={13} /> Another codebase
+      </button>
+    </div>
+  );
+}
+
 export function NewProjectDialog() {
   const s = useStore();
   const [name, setName] = useState('');
   const [summary, setSummary] = useState('');
-  const [codebasePath, setPath] = useState('');
+  const [codebases, setCodebases] = useState<string[]>(['']);
+  const [spaceId, setSpaceId] = useState<string | null>(null);
   const [color, setColor] = useState(PROJECT_COLORS[s.projects.length % PROJECT_COLORS.length]);
   const [busy, setBusy] = useState(false);
-  if (!s.ui.newProject) return null;
+  const opened = s.ui.newProject;
+  useEffect(() => {
+    if (!opened) return;
+    setName('');
+    setSummary('');
+    setCodebases(['']);
+    setSpaceId(typeof opened === 'object' ? opened.spaceId : s.spaceId);
+    setColor(PROJECT_COLORS[s.allProjects.length % PROJECT_COLORS.length]);
+  }, [opened]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!opened) return null;
   const close = () => s.setUi({ newProject: false });
   const submit = async () => {
     if (!name.trim()) return;
     setBusy(true);
+    const paths = codebases.map((c) => c.trim()).filter(Boolean);
     const p = await s.createProject({
       name: name.trim(),
       summary,
-      codebasePath: codebasePath.trim() || null,
+      codebases: paths.map((path) => ({ id: '', label: '', path })),
+      spaceId,
       color,
     });
     setBusy(false);
@@ -100,9 +151,14 @@ export function NewProjectDialog() {
             placeholder="Logistics platform for China → Karachi shipments"
           />
         </Field>
-        <Field label="Codebase folder" hint="Optional. Lets you open it in VS Code and resume Claude Code sessions.">
-          <PathInput value={codebasePath} onChange={setPath} />
+        <Field label="Codebase folders">
+          <CodebaseInputs value={codebases} onChange={setCodebases} />
         </Field>
+        {s.spaces.length > 0 && (
+          <Field label="Space">
+            <SpaceChips value={spaceId} onChange={setSpaceId} />
+          </Field>
+        )}
         <Field label="Color">
           <ColorPicker value={color} onChange={setColor} />
         </Field>

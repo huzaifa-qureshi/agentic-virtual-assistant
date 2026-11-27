@@ -1,6 +1,6 @@
 // Personal VA desktop shell: runs the local runtime in-process and shows the UI.
 // The same runtime also serves Chrome (PWA) at http://localhost:4777 while the app is open.
-const { app, BrowserWindow, Tray, Menu, dialog, ipcMain, nativeImage, shell } = require('electron');
+const { app, BrowserWindow, Tray, Menu, Notification, dialog, ipcMain, nativeImage, shell } = require('electron');
 const http = require('node:http');
 const path = require('node:path');
 
@@ -100,11 +100,80 @@ function showWindow() {
   win.focus();
 }
 
+// ---------- updates (installed app only; new versions come from GitHub Releases) ----------
+
+const RELEASES_URL = 'https://github.com/huzaifa-qureshi/agentic-virtual-assistant/releases/latest';
+// The portable exe can't replace itself; dev runs have nothing to update.
+const canAutoUpdate = app.isPackaged && !process.env.PORTABLE_EXECUTABLE_DIR;
+let update = { status: canAutoUpdate ? 'idle' : app.isPackaged ? 'unsupported' : 'dev', current: app.getVersion(), version: null, progress: 0, error: null };
+let updater = null;
+
+function setUpdate(patch) {
+  const statusChanged = patch.status && patch.status !== update.status;
+  update = { ...update, ...patch };
+  if (win && !win.isDestroyed()) win.webContents.send('va:update', update);
+  if (statusChanged) refreshTray();
+}
+
+function checkForUpdates() {
+  if (!updater || update.status === 'downloading' || update.status === 'ready') return;
+  updater.checkForUpdates().catch(() => {});
+}
+
+function installUpdate() {
+  if (!updater || update.status !== 'ready') return;
+  quitting = true;
+  // Silent install, then start the new version.
+  updater.quitAndInstall(true, true);
+}
+
+function setupUpdates() {
+  if (!canAutoUpdate) return;
+  try {
+    ({ autoUpdater: updater } = require('electron-updater'));
+  } catch {
+    return;
+  }
+  updater.autoDownload = true;
+  updater.autoInstallOnAppQuit = true; // if you never click "Restart", it installs on the next quit
+  updater.on('checking-for-update', () => setUpdate({ status: 'checking', error: null }));
+  updater.on('update-not-available', () => setUpdate({ status: 'none' }));
+  updater.on('update-available', (info) => setUpdate({ status: 'downloading', version: info.version, progress: 0 }));
+  updater.on('download-progress', (p) => setUpdate({ status: 'downloading', progress: Math.round(p.percent || 0) }));
+  updater.on('update-downloaded', (info) => {
+    setUpdate({ status: 'ready', version: info.version, progress: 100 });
+    if (Notification.isSupported()) {
+      const n = new Notification({ title: 'Personal VA update ready', body: `Version ${info.version} is downloaded. Restart Personal VA to use it.`, icon: icon() });
+      n.on('click', showWindow);
+      n.show();
+    }
+  });
+  // Offline, rate-limited, or no release yet: stay quiet and try again later.
+  updater.on('error', (err) => setUpdate({ status: 'error', error: String((err && err.message) || err).split('\n')[0] }));
+  setTimeout(checkForUpdates, 15_000);
+  setInterval(checkForUpdates, 4 * 60 * 60 * 1000);
+}
+
+function trayTemplate() {
+  const items = [];
+  if (update.status === 'ready') items.push({ label: `Restart to update (v${update.version})`, click: installUpdate }, { type: 'separator' });
+  return items;
+}
+
+function refreshTray() {
+  if (tray) tray.setContextMenu(buildTrayMenu());
+}
+
 function createTray() {
   tray = new Tray(icon(16));
   tray.setToolTip('Personal VA');
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
+  tray.setContextMenu(buildTrayMenu());
+  tray.on('click', showWindow);
+}
+
+function buildTrayMenu() {
+  return Menu.buildFromTemplate([
+      ...trayTemplate(),
       { label: 'Open Personal VA', click: showWindow },
       { label: 'Open in browser', click: () => shell.openExternal(runtimeUrl) },
       { type: 'separator' },
@@ -116,15 +185,17 @@ function createTray() {
       },
       { type: 'separator' },
       {
+        label: canAutoUpdate ? 'Check for updates' : 'Download the latest version',
+        click: () => (canAutoUpdate ? checkForUpdates() : shell.openExternal(RELEASES_URL)),
+      },
+      {
         label: 'Quit',
         click: () => {
           quitting = true;
           app.quit();
         },
       },
-    ]),
-  );
-  tray.on('click', showWindow);
+    ]);
 }
 
 async function boot() {
@@ -135,6 +206,10 @@ async function boot() {
     const r = await dialog.showOpenDialog(win, opts);
     return r.canceled ? null : r.filePaths[0] || null;
   });
+  ipcMain.handle('va:update-state', () => update);
+  ipcMain.on('va:update-check', () => checkForUpdates());
+  ipcMain.on('va:update-install', () => installUpdate());
+  ipcMain.on('va:update-download-page', () => shell.openExternal(RELEASES_URL));
   ipcMain.on('va:titlebar', (_e, bg, fg) => {
     try {
       if (win && /^#[0-9a-f]{6}$/i.test(bg) && /^#[0-9a-f]{6}$/i.test(fg)) win.setTitleBarOverlay({ color: bg, symbolColor: fg });
@@ -142,6 +217,7 @@ async function boot() {
   });
   await startRuntime();
   createTray();
+  setupUpdates();
   if (!process.argv.includes('--hidden')) showWindow();
 }
 

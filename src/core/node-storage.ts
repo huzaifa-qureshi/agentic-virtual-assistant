@@ -56,6 +56,23 @@ export class NodeStorage implements Storage {
     return writeFileAtomic(this.abs(p), text);
   }
 
+  async readBytes(p: string): Promise<Uint8Array> {
+    try {
+      return new Uint8Array(await fsp.readFile(this.abs(p)));
+    } catch (err: any) {
+      if (err?.code === 'ENOENT') throw new NotFoundError(p);
+      throw err;
+    }
+  }
+
+  async writeBytes(p: string, data: Uint8Array) {
+    const file = this.abs(p);
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.${Date.now().toString(36)}.tmp`;
+    await fsp.writeFile(tmp, data);
+    await fsp.rename(tmp, file);
+  }
+
   async append(p: string, text: string) {
     await fsp.mkdir(path.dirname(this.abs(p)), { recursive: true });
     await fsp.appendFile(this.abs(p), text, 'utf8');
@@ -77,6 +94,10 @@ export class NodeStorage implements Storage {
 
   async remove(p: string) {
     await fsp.rm(this.abs(p), { force: true });
+  }
+
+  async removeDir(dir: string) {
+    await fsp.rm(this.abs(dir), { recursive: true, force: true });
   }
 
   async rename(from: string, to: string) {

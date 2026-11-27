@@ -1,16 +1,16 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import {
-  Bot, Clock, Code2, ExternalLink, FileText, Folder, FolderKanban, LayoutGrid, Link2, Maximize, Minus, Plus, Settings2, SquareTerminal, Trash2, X, Play, Square,
-} from 'lucide-react';
-import { api, type ClaudeSession, type DocInfo, type Project, type ProjectLink } from '../api';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Bot, Code2, FileText, Folder, FolderKanban, LayoutGrid, Link2, Plus, Settings2, SquareTerminal, Trash2, X, Play } from 'lucide-react';
+import { api, type ClaudeSession, type Codebase, type DocInfo, type GitInfo, type Project, type ProjectLink } from '../api';
+import { Board, type SystemNode } from '../board/Board';
+import { ago, ClaudeCard, CodebaseCard, DocsCard, LinkNode, TasksCard, TimeCard } from '../board/nodes';
 import { useStore } from '../store';
 import { navigate, useLocation } from '../router';
 import { projectVars } from '../theme';
-import { basename, cx, entryMs, formatDuration, toDateKey } from '../util';
+import { addDays, basename, cx, entryMs, toDateKey } from '../util';
 import { startOfWeek } from '../../../src/core/dates';
 import { Kanban } from '../components/Kanban';
-import { Empty, Field, Segmented, Sheet } from '../components/ui';
-import { ColorPicker, PathInput } from '../components/Dialogs';
+import { Dialog, Empty, Field, Segmented, Sheet } from '../components/ui';
+import { ColorPicker, PathInput, SpaceChips } from '../components/Dialogs';
 import { ProjectDocs } from './ProjectDocs';
 
 type Tab = 'canvas' | 'board' | 'docs' | 'settings';
@@ -20,6 +20,10 @@ export function ProjectHub({ id }: { id: string }) {
   const { query } = useLocation();
   const project = s.project(id);
   const tab = (query.get('tab') as Tab) || 'canvas';
+  const projectSpace = project?.spaceId ?? null;
+  useEffect(() => {
+    if (project && s.spaceId && s.spaceId !== projectSpace) s.setSpace(projectSpace);
+  }, [project?.id, projectSpace]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!project) {
     return (
       <div className="stage dotgrid">
@@ -70,36 +74,22 @@ export function ProjectHub({ id }: { id: string }) {
 // ---------------------------------------------------------------------------
 // Canvas
 
-interface NodeDef {
-  id: string;
-  title: string;
-  subtitle?: string;
-  icon: ReactNode;
-  status?: { text: string; tone: 'ok' | 'idle' | 'warn' };
-  footer?: ReactNode;
-  onOpen: () => void;
-  body?: ReactNode;
-}
-
-const NODE_W = 260;
-
-function defaultPos(index: number) {
-  const col = index % 3;
-  const row = Math.floor(index / 3);
-  return { x: (col - 1) * (NODE_W + 48) - NODE_W / 2, y: row * 190 - 140 };
-}
-
 function ProjectCanvas({ project, onTab }: { project: Project; onTab: (t: Tab) => void }) {
   const s = useStore();
   const [sessions, setSessions] = useState<ClaudeSession[]>([]);
   const [docs, setDocs] = useState<DocInfo[]>([]);
+  const [git, setGit] = useState<Record<string, GitInfo | null>>({});
   const [panel, setPanel] = useState<string | null>(null);
   const tasks = s.tasks.filter((t) => t.projectId === project.id);
+  const cbKey = project.codebases.map((c) => c.path).join('|');
 
   useEffect(() => {
     api.claudeSessions(project.id).then(setSessions, () => setSessions([]));
     api.docs(project.id).then(setDocs, () => setDocs([]));
-  }, [project.id, project.codebasePath, s.revision]);
+  }, [project.id, cbKey, s.revision]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    api.gitInfo(project.id).then(setGit);
+  }, [project.id, cbKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const open = async (kind: Parameters<typeof api.open>[0], target?: string, extra?: Parameters<typeof api.open>[2]) => {
     try {
@@ -110,140 +100,94 @@ function ProjectCanvas({ project, onTab }: { project: Project; onTab: (t: Tab) =
     }
   };
 
-  const counts = { todo: 0, in_progress: 0, backlog: 0, done: 0 } as Record<string, number>;
-  for (const t of tasks) counts[t.status]++;
-  const openCount = tasks.length - counts.done;
   const week = startOfWeek(s.today);
-  const weekMs = s.recentEntries.filter((e) => e.projectId === project.id && toDateKey(new Date(e.start)) >= week).reduce((a, e) => a + entryMs(e), 0);
-  const running = s.timer?.projectId === project.id;
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const d = addDays(week, i);
+    return { d, ms: s.recentEntries.filter((e) => e.projectId === project.id && toDateKey(new Date(e.start)) === d).reduce((a, e) => a + entryMs(e), 0) };
+  });
+  const weekMs = days.reduce((a, x) => a + x.ms, 0);
+  const timerState = s.timer?.projectId === project.id ? (s.timer.running ? 'running' : 'paused') : null;
+  const first = project.codebases[0];
 
-  const nodes: NodeDef[] = [
-    {
-      id: 'codebase',
-      title: project.codebasePath ? basename(project.codebasePath) : 'Codebase',
-      subtitle: project.codebasePath ?? 'Link a code folder',
-      icon: <Code2 size={16} />,
-      status: project.codebasePath ? { text: 'Linked', tone: 'ok' } : { text: 'Not linked', tone: 'idle' },
-      footer: project.codebasePath ? (
-        <>
-          <button className="node-act" onClick={(e) => (e.stopPropagation(), open('vscode', project.codebasePath!))}>
-            <Code2 size={12} /> VS Code
-          </button>
-          <button className="node-act" onClick={(e) => (e.stopPropagation(), open('folder', project.codebasePath!))}>
-            <Folder size={12} /> Folder
-          </button>
-          <button className="node-act" onClick={(e) => (e.stopPropagation(), open('terminal', project.codebasePath!))}>
-            <SquareTerminal size={12} /> Terminal
-          </button>
-        </>
-      ) : (
-        <span className="node-foot-text">Set it in project settings</span>
-      ),
-      onOpen: () => (project.codebasePath ? setPanel('codebase') : onTab('settings')),
-    },
+  const nodes: SystemNode[] = [
+    ...(project.codebases.length
+      ? project.codebases.map((c, i) => ({
+          id: i === 0 ? 'codebase' : `codebase-${c.id}`,
+          className: 'n-term',
+          content: <CodebaseCard c={c} git={git[c.id]} onOpen={(k) => open(k, c.path)} />,
+          onOpen: () => setPanel(`codebase:${c.id}`),
+        }))
+      : [{ id: 'codebase', className: 'n-term', content: <CodebaseCard c={null} onOpen={() => {}} />, onOpen: () => onTab('settings') }]),
     {
       id: 'claude',
-      title: 'Claude Code',
-      subtitle: sessions[0] ? sessions[0].title : project.codebasePath ? 'No sessions yet' : 'Needs a codebase folder',
-      icon: <Bot size={16} />,
-      status: sessions[0] ? { text: `Last active ${ago(sessions[0].updatedAt)}`, tone: 'ok' } : { text: 'Idle', tone: 'idle' },
-      footer: project.codebasePath ? (
-        <>
-          <button className="node-act" onClick={(e) => (e.stopPropagation(), open('claude', project.codebasePath!, { mode: project.claudeSessionId ? 'resume' : 'continue', sessionId: project.claudeSessionId ?? undefined }))}>
-            <Play size={11} /> {project.claudeSessionId ? 'Resume pinned' : 'Continue last'}
-          </button>
-          <button className="node-act" onClick={(e) => (e.stopPropagation(), open('claude', project.codebasePath!, { mode: 'new' }))}>
-            <Plus size={12} /> New
-          </button>
-        </>
-      ) : (
-        <span className="node-foot-text">{sessions.length} sessions</span>
+      className: 'n-claude',
+      content: (
+        <ClaudeCard
+          session={sessions[0]}
+          count={sessions.length}
+          canStart={!!first}
+          pinned={!!project.claudeSessionId}
+          onContinue={() => open('claude', first!.path, { mode: project.claudeSessionId ? 'resume' : 'continue', sessionId: project.claudeSessionId ?? undefined })}
+          onNew={() => open('claude', first!.path, { mode: 'new' })}
+        />
       ),
       onOpen: () => setPanel('claude'),
     },
-    {
-      id: 'board',
-      title: 'Task board',
-      subtitle: `${openCount} open · ${counts.done} done`,
-      icon: <FolderKanban size={16} />,
-      status: counts.in_progress ? { text: `${counts.in_progress} in progress`, tone: 'ok' } : { text: openCount ? 'Waiting' : 'Clear', tone: 'idle' },
-      body: <Progress tasks={counts} />,
-      footer: (
-        <button className="node-act" onClick={(e) => (e.stopPropagation(), s.setUi({ newTask: { projectId: project.id } }))}>
-          <Plus size={12} /> Add task
-        </button>
-      ),
-      onOpen: () => onTab('board'),
-    },
-    {
-      id: 'docs',
-      title: 'Docs & notes',
-      subtitle: docs[0] ? `Latest: ${docs[0].title}` : 'Specs, decisions, context',
-      icon: <FileText size={16} />,
-      status: { text: `${docs.length} document${docs.length === 1 ? '' : 's'}`, tone: docs.length ? 'ok' : 'idle' },
-      footer: <span className="node-foot-text mono">projects/{project.id}/docs</span>,
-      onOpen: () => onTab('docs'),
-    },
+    { id: 'board', className: 'n-tasks', content: <TasksCard tasks={tasks} onAdd={() => s.setUi({ newTask: { projectId: project.id } })} />, onOpen: () => onTab('board') },
+    { id: 'docs', className: 'n-docs', content: <DocsCard docs={docs} onNew={() => onTab('docs')} />, onOpen: () => onTab('docs') },
     {
       id: 'time',
-      title: 'Time',
-      subtitle: `${formatDuration(weekMs)} this week`,
-      icon: <Clock size={16} />,
-      status: running ? { text: s.timer?.running ? 'Timer running' : 'Timer paused', tone: 'warn' } : { text: 'Not tracking', tone: 'idle' },
-      footer: running ? (
-        <button className="node-act" onClick={(e) => (e.stopPropagation(), s.stopTimer())}>
-          <Square size={11} /> Stop
-        </button>
-      ) : (
-        <button className="node-act" onClick={(e) => (e.stopPropagation(), s.startTimer(project.id))}>
-          <Play size={11} /> Start timer
-        </button>
-      ),
+      className: 'n-time',
+      content: <TimeCard days={days} total={weekMs} state={timerState} onStart={() => s.startTimer(project.id)} onStop={() => s.stopTimer()} />,
       onOpen: () => navigate(`/timer?project=${project.id}`),
     },
-    ...project.links.map<NodeDef>((l) => ({
+    ...project.links.map<SystemNode>((l) => ({
       id: `link-${l.id}`,
-      title: l.label,
-      subtitle: l.target,
-      icon: l.kind === 'url' ? <Link2 size={16} /> : <Folder size={16} />,
-      status: { text: l.kind === 'url' ? 'Link' : 'Folder', tone: 'idle' },
-      footer: (
-        <button className="node-act" onClick={(e) => (e.stopPropagation(), open(l.kind === 'url' ? 'url' : l.kind === 'folder' ? 'folder' : 'folder', l.target))}>
-          <ExternalLink size={12} /> Open
-        </button>
-      ),
+      content: <LinkNode label={l.label} target={l.target} kind={l.kind} onOpen={() => open(l.kind === 'url' ? 'url' : 'folder', l.target)} />,
       onOpen: () => open(l.kind === 'url' ? 'url' : 'folder', l.target),
     })),
   ];
+  const panelCodebase = panel?.startsWith('codebase:') ? project.codebases.find((c) => `codebase:${c.id}` === panel) : undefined;
 
   return (
     <>
-      <Canvas project={project} nodes={nodes} onAdd={() => onTab('settings')} />
+      <Board
+        project={project}
+        systemNodes={nodes}
+        head={
+          <div className="canvas-head">
+            <div>
+              <h2 className="display">{project.name}</h2>
+              {project.summary && <p className="muted">{project.summary}</p>}
+            </div>
+          </div>
+        }
+      />
       {panel === 'claude' && <ClaudePanel project={project} sessions={sessions} onClose={() => setPanel(null)} open={open} />}
-      {panel === 'codebase' && project.codebasePath && (
+      {panelCodebase && (
         <Sheet onClose={() => setPanel(null)} width={440}>
           <div className="sheet-head">
             <div className="sheet-head-row">
-              <h3 className="display small">Codebase</h3>
+              <h3 className="display small">{panelCodebase.label}</h3>
               <div className="grow" />
               <button className="icon-btn" onClick={() => setPanel(null)}>
                 <X size={16} />
               </button>
             </div>
-            <div className="mono small muted">{project.codebasePath}</div>
+            <div className="mono small muted">{panelCodebase.path}</div>
           </div>
           <div className="sheet-body">
             <div className="action-list">
-              <button className="action" onClick={() => open('vscode', project.codebasePath!)}>
+              <button className="action" onClick={() => open('vscode', panelCodebase.path)}>
                 <Code2 size={16} /> Open in VS Code
               </button>
-              <button className="action" onClick={() => open('folder', project.codebasePath!)}>
+              <button className="action" onClick={() => open('folder', panelCodebase.path)}>
                 <Folder size={16} /> Open folder
               </button>
-              <button className="action" onClick={() => open('terminal', project.codebasePath!)}>
+              <button className="action" onClick={() => open('terminal', panelCodebase.path)}>
                 <SquareTerminal size={16} /> Open terminal here
               </button>
-              <button className="action" onClick={() => open('claude', project.codebasePath!, { mode: 'new' })}>
+              <button className="action" onClick={() => open('claude', panelCodebase.path, { mode: 'new' })}>
                 <Bot size={16} /> Start Claude Code here
               </button>
             </div>
@@ -251,179 +195,6 @@ function ProjectCanvas({ project, onTab }: { project: Project; onTab: (t: Tab) =
         </Sheet>
       )}
     </>
-  );
-}
-
-function Progress({ tasks }: { tasks: Record<string, number> }) {
-  const total = Object.values(tasks).reduce((a, b) => a + b, 0) || 1;
-  return (
-    <div className="progress">
-      {(['done', 'in_progress', 'todo', 'backlog'] as const).map((k) => (
-        <span key={k} className={`seg ${k}`} style={{ width: `${(tasks[k] / total) * 100}%` }} />
-      ))}
-    </div>
-  );
-}
-
-function ago(iso: string) {
-  const m = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
-  if (m < 1) return 'just now';
-  if (m < 60) return `${m}m ago`;
-  const h = Math.round(m / 60);
-  if (h < 24) return `${h}h ago`;
-  return `${Math.round(h / 24)}d ago`;
-}
-
-function Canvas({ project, nodes, onAdd }: { project: Project; nodes: NodeDef[]; onAdd: () => void }) {
-  const { updateProject } = useStore();
-  const wrap = useRef<HTMLDivElement>(null);
-  const [view, setView] = useState({ x: 0, y: 0, k: 1 });
-  const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
-  const drag = useRef<null | { kind: 'pan' | 'node'; id?: string; sx: number; sy: number; ox: number; oy: number; moved: boolean }>(null);
-
-  const pos = useCallback(
-    (id: string, i: number) => positions[id] ?? project.canvas[id] ?? defaultPos(i),
-    [positions, project.canvas],
-  );
-
-  // Center the view on first render.
-  useEffect(() => {
-    const r = wrap.current?.getBoundingClientRect();
-    if (r) setView({ x: r.width / 2, y: r.height / 2.4, k: 1 });
-  }, [project.id]);
-
-  const fit = () => {
-    const r = wrap.current?.getBoundingClientRect();
-    if (!r || !nodes.length) return;
-    const ps = nodes.map((n, i) => pos(n.id, i));
-    const minX = Math.min(...ps.map((p) => p.x));
-    const maxX = Math.max(...ps.map((p) => p.x)) + NODE_W;
-    const minY = Math.min(...ps.map((p) => p.y));
-    const maxY = Math.max(...ps.map((p) => p.y)) + 130;
-    const k = Math.min(1.25, Math.max(0.4, Math.min((r.width - 160) / (maxX - minX), (r.height - 160) / (maxY - minY))));
-    setView({ k, x: r.width / 2 - ((minX + maxX) / 2) * k, y: r.height / 2 - ((minY + maxY) / 2) * k });
-  };
-
-  const zoomAt = (factor: number, cx?: number, cy?: number) => {
-    const r = wrap.current!.getBoundingClientRect();
-    const px = cx ?? r.width / 2;
-    const py = cy ?? r.height / 2;
-    setView((v) => {
-      const k = Math.min(2, Math.max(0.35, v.k * factor));
-      return { k, x: px - ((px - v.x) * k) / v.k, y: py - ((py - v.y) * k) / v.k };
-    });
-  };
-
-  return (
-    <div
-      ref={wrap}
-      className="canvas"
-      style={{ backgroundPosition: `${view.x}px ${view.y}px`, backgroundSize: `${22 * view.k}px ${22 * view.k}px` }}
-      onWheel={(e) => {
-        const r = wrap.current!.getBoundingClientRect();
-        if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) > 40) zoomAt(e.deltaY < 0 ? 1.1 : 1 / 1.1, e.clientX - r.left, e.clientY - r.top);
-        else setView((v) => ({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY }));
-      }}
-      onPointerDown={(e) => {
-        if ((e.target as HTMLElement).closest('.node, .canvas-tools, button')) return;
-        drag.current = { kind: 'pan', sx: e.clientX, sy: e.clientY, ox: view.x, oy: view.y, moved: false };
-        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-      }}
-      onPointerMove={(e) => {
-        const d = drag.current;
-        if (!d) return;
-        const dx = e.clientX - d.sx;
-        const dy = e.clientY - d.sy;
-        if (Math.abs(dx) + Math.abs(dy) > 3) d.moved = true;
-        if (d.kind === 'pan') setView((v) => ({ ...v, x: d.ox + dx, y: d.oy + dy }));
-        else if (d.id) setPositions((p) => ({ ...p, [d.id!]: { x: Math.round(d.ox + dx / view.k), y: Math.round(d.oy + dy / view.k) } }));
-      }}
-      onPointerUp={() => {
-        const d = drag.current;
-        drag.current = null;
-        if (d?.kind === 'node' && d.id) {
-          if (!d.moved) {
-            nodes.find((n) => n.id === d.id)?.onOpen();
-          } else {
-            const p = positions[d.id];
-            if (p) updateProject(project.id, { canvas: { [d.id]: p } });
-          }
-        }
-      }}
-    >
-      <div className="canvas-layer" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})` }}>
-        {nodes.map((n, i) => {
-          const p = pos(n.id, i);
-          return (
-            <div
-              key={n.id}
-              className="node"
-              style={{ left: p.x, top: p.y, width: NODE_W }}
-              onPointerDown={(e) => {
-                if ((e.target as HTMLElement).closest('button')) return;
-                e.stopPropagation();
-                drag.current = { kind: 'node', id: n.id, sx: e.clientX, sy: e.clientY, ox: p.x, oy: p.y, moved: false };
-                wrap.current!.setPointerCapture(e.pointerId);
-              }}
-            >
-              <div className="node-main">
-                <div className="node-head">
-                  <span className="node-icon">{n.icon}</span>
-                  <div className="node-titles">
-                    <div className="node-title">{n.title}</div>
-                    {n.subtitle && <div className="node-sub">{n.subtitle}</div>}
-                  </div>
-                </div>
-                {n.body}
-                {n.status && (
-                  <div className={cx('node-status', n.status.tone)}>
-                    <span className="node-status-dot" />
-                    {n.status.text}
-                  </div>
-                )}
-              </div>
-              {n.footer && <div className="node-foot">{n.footer}</div>}
-            </div>
-          );
-        })}
-      </div>
-
-      <div className="canvas-head">
-        <div>
-          <h2 className="display">{project.name}</h2>
-          {project.summary && <p className="muted">{project.summary}</p>}
-        </div>
-        <div className="canvas-head-actions">
-          <button className="btn outline small" onClick={onAdd}>
-            <Plus size={14} /> Add link
-          </button>
-        </div>
-      </div>
-
-      <div className="canvas-tools">
-        <button className="icon-btn" onClick={() => zoomAt(1.15)} title="Zoom in">
-          <Plus size={15} />
-        </button>
-        <button className="icon-btn" onClick={() => zoomAt(1 / 1.15)} title="Zoom out">
-          <Minus size={15} />
-        </button>
-        <button className="icon-btn" onClick={fit} title="Fit to screen">
-          <Maximize size={14} />
-        </button>
-        <button
-          className="icon-btn"
-          title="Reset layout"
-          onClick={() => {
-            setPositions({});
-            const reset: Record<string, { x: number; y: number }> = {};
-            nodes.forEach((n, i) => (reset[n.id] = defaultPos(i)));
-            updateProject(project.id, { canvas: reset });
-          }}
-        >
-          <LayoutGrid size={14} />
-        </button>
-      </div>
-    </div>
   );
 }
 
@@ -450,21 +221,26 @@ function ClaudePanel({
             <X size={16} />
           </button>
         </div>
-        {project.codebasePath ? (
-          <div className="sheet-actions">
-            <button className="btn filled" onClick={() => open('claude', project.codebasePath!, { mode: 'continue' })}>
-              <Play size={13} /> Continue last
-            </button>
-            <button className="btn outline" onClick={() => open('claude', project.codebasePath!, { mode: 'new' })}>
-              <Plus size={14} /> New session
-            </button>
+        {project.codebases.length ? (
+          <div className="claude-starts">
+            {project.codebases.map((c) => (
+              <div key={c.id} className="claude-start">
+                {project.codebases.length > 1 && <span className="claude-start-label">{c.label}</span>}
+                <button className="btn filled small" onClick={() => open('claude', c.path, { mode: 'continue' })}>
+                  <Play size={12} /> Continue last
+                </button>
+                <button className="btn outline small" onClick={() => open('claude', c.path, { mode: 'new' })}>
+                  <Plus size={13} /> New
+                </button>
+              </div>
+            ))}
           </div>
         ) : (
           <p className="muted">Link a codebase folder in project settings to launch Claude Code there.</p>
         )}
       </div>
       <div className="sheet-body">
-        <div className="field-label">Recent sessions in this codebase</div>
+        <div className="field-label">Recent sessions</div>
         {!sessions.length && <p className="muted small">No Claude Code sessions found for this folder yet.</p>}
         <div className="session-list">
           {sessions.map((x) => (
@@ -472,13 +248,14 @@ function ClaudePanel({
               <div className="session-main">
                 <div className="session-title">{x.title}</div>
                 <div className="session-meta mono">
+                  {project.codebases.length > 1 && x.codebase ? `${x.codebase} · ` : ''}
                   {ago(x.updatedAt)} · {x.id.slice(0, 8)}
                 </div>
               </div>
               <button className="btn text small" onClick={() => s.updateProject(project.id, { claudeSessionId: project.claudeSessionId === x.id ? null : x.id })}>
                 {project.claudeSessionId === x.id ? 'Unpin' : 'Pin'}
               </button>
-              <button className="btn tonal small" onClick={() => open('claude', project.codebasePath!, { mode: 'resume', sessionId: x.id })}>
+              <button className="btn tonal small" onClick={() => open('claude', x.path ?? project.codebasePath!, { mode: 'resume', sessionId: x.id })}>
                 Resume
               </button>
             </div>
@@ -496,18 +273,27 @@ function ProjectSettings({ project }: { project: Project }) {
   const s = useStore();
   const [name, setName] = useState(project.name);
   const [summary, setSummary] = useState(project.summary);
-  const [codebase, setCodebase] = useState(project.codebasePath ?? '');
   const [notes, setNotes] = useState(project.notes);
+  const [cbLabel, setCbLabel] = useState('');
+  const [cbPath, setCbPath] = useState('');
+  const [deleting, setDeleting] = useState(false);
   const [linkLabel, setLinkLabel] = useState('');
   const [linkTarget, setLinkTarget] = useState('');
   useEffect(() => {
     setName(project.name);
     setSummary(project.summary);
-    setCodebase(project.codebasePath ?? '');
     setNotes(project.notes);
   }, [project.id, project.updatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const dirty = name !== project.name || summary !== project.summary || codebase !== (project.codebasePath ?? '') || notes !== project.notes;
+  const dirty = name !== project.name || summary !== project.summary || notes !== project.notes;
+  const addCodebase = () => {
+    const p = cbPath.trim();
+    if (!p) return;
+    s.updateProject(project.id, { codebases: [...project.codebases, { id: '', label: cbLabel.trim(), path: p }] });
+    setCbLabel('');
+    setCbPath('');
+  };
+  const setCodebases = (codebases: Codebase[]) => s.updateProject(project.id, { codebases });
   const addLink = () => {
     if (!linkTarget.trim()) return;
     const l: ProjectLink = { id: `l_${Date.now().toString(36)}`, label: linkLabel.trim() || basename(linkTarget.trim()), target: linkTarget.trim(), kind: /^https?:\/\//i.test(linkTarget) ? 'url' : 'folder' };
@@ -527,21 +313,51 @@ function ProjectSettings({ project }: { project: Project }) {
           <Field label="Summary">
             <input className="input" value={summary} onChange={(e) => setSummary(e.target.value)} />
           </Field>
-          <Field label="Codebase folder">
-            <PathInput value={codebase} onChange={setCodebase} />
-          </Field>
           <Field label="Notes" hint={`Stored in projects/${project.id}/project.md, readable by your agents.`}>
             <textarea className="input" rows={6} value={notes} onChange={(e) => setNotes(e.target.value)} />
           </Field>
           <div className="dialog-actions">
-            <button className="btn filled" disabled={!dirty} onClick={() => s.updateProject(project.id, { name, summary, codebasePath: codebase.trim() || null, notes })}>
+            <button className="btn filled" disabled={!dirty} onClick={() => s.updateProject(project.id, { name, summary, notes })}>
               Save changes
             </button>
           </div>
         </section>
 
         <section className="card-section">
-          <div className="field-label">Color</div>
+          <div className="field-label">Codebases</div>
+          {project.codebases.map((c) => (
+            <div key={c.id} className="link-row">
+              <Code2 size={14} />
+              <input
+                className="inline-input"
+                defaultValue={c.label}
+                title="Rename"
+                onBlur={(e) => {
+                  const v = e.target.value.trim();
+                  if (v && v !== c.label) setCodebases(project.codebases.map((x) => (x.id === c.id ? { ...x, label: v } : x)));
+                }}
+              />
+              <span className="mono muted small grow ellipsis">{c.path}</span>
+              <button className="icon-btn xs" title="Remove" onClick={() => setCodebases(project.codebases.filter((x) => x.id !== c.id))}>
+                <Trash2 size={13} />
+              </button>
+            </div>
+          ))}
+          <div className="link-add">
+            <input className="input" placeholder="Name (api, web…)" value={cbLabel} onChange={(e) => setCbLabel(e.target.value)} />
+            <PathInput value={cbPath} onChange={setCbPath} />
+            <button className="btn tonal" disabled={!cbPath.trim()} onClick={addCodebase}>
+              <Plus size={14} /> Add
+            </button>
+          </div>
+        </section>
+
+        <section className="card-section">
+          <div className="field-label">Space</div>
+          <SpaceChips value={project.spaceId} onChange={(spaceId) => s.updateProject(project.id, { spaceId })} />
+          <div className="field-label" style={{ marginTop: 16 }}>
+            Color
+          </div>
           <ColorPicker value={project.color} onChange={(c) => s.updateProject(project.id, { color: c })} />
           <div className="field-label" style={{ marginTop: 16 }}>
             Status
@@ -581,8 +397,53 @@ function ProjectSettings({ project }: { project: Project }) {
             </button>
           </div>
         </section>
+
+        <section className="card-section danger-zone">
+          <div className="danger-row">
+            <div>
+              <b>Delete project</b>
+              <p className="muted small">Tasks and docs move to the workspace trash.</p>
+            </div>
+            <button className="btn danger-outline" onClick={() => setDeleting(true)}>
+              <Trash2 size={14} /> Delete
+            </button>
+          </div>
+        </section>
       </div>
+      {deleting && <DeleteProjectDialog project={project} onClose={() => setDeleting(false)} />}
     </div>
+  );
+}
+
+function DeleteProjectDialog({ project, onClose }: { project: Project; onClose: () => void }) {
+  const s = useStore();
+  const [busy, setBusy] = useState(false);
+  const count = s.tasks.filter((t) => t.projectId === project.id).length;
+  return (
+    <Dialog title={`Delete ${project.name}?`} onClose={onClose} width={400}>
+      <p className="muted">
+        {count} task{count === 1 ? '' : 's'} and its docs move to <span className="mono">.va/trash</span>. Logged time stays in your timesheets.
+      </p>
+      <div className="dialog-actions">
+        <button className="btn text" onClick={onClose}>
+          Cancel
+        </button>
+        <button
+          className="btn danger"
+          autoFocus
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            if (await s.deleteProject(project.id)) {
+              s.toast(`Deleted ${project.name}`);
+              navigate('/projects');
+            } else setBusy(false);
+          }}
+        >
+          Delete project
+        </button>
+      </div>
+    </Dialog>
   );
 }
 

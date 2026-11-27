@@ -4,6 +4,13 @@ interface VaDesktopBridge {
   isDesktop: true;
   pickFolder?: (title?: string, startPath?: string) => Promise<string | null>;
   setTitleBarColors?: (bg: string, fg: string) => void;
+  updates?: {
+    state: () => Promise<import('./updates').UpdateState>;
+    check: () => void;
+    install: () => void;
+    openDownloadPage: () => void;
+    onChange: (cb: (s: import('./updates').UpdateState) => void) => () => void;
+  };
 }
 
 // File System Access API pieces that TypeScript's DOM types don't include yet (Chrome / Edge only).
