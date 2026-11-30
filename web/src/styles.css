@@ -785,3 +785,9 @@ input[type='date'], input[type='time'] { color-scheme: inherit; }
 .time-bar i.on { background: var(--pa); }
 .time-card.running .time-bar i.on { animation: pulse-px 1.6s ease-in-out infinite; }
 @keyframes pulse-px { 50% { opacity: 0.55; } }
+
+.menu-item.new { color: var(--primary); font-weight: 550; }
+.menu-item.new:hover { color: var(--primary); }
+.menu-item.new.editing { color: var(--on-surface); background: var(--surface-container-highest); }
+.menu-add { height: 24px; padding: 0 10px; border-radius: 6px; background: var(--primary); color: var(--on-primary); font-size: 12px; font-weight: 600; }
+.menu-add:disabled { opacity: 0.4; }

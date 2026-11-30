@@ -1,7 +1,7 @@
 {
   "name": "personal-va",
   "productName": "Personal VA",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "Local-first personal virtual assistant, second brain and work dashboard",
   "main": "electron/main.cjs",

@@ -12,13 +12,14 @@ export function SpaceSwitcher() {
   const [confirm, setConfirm] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [newName, setNewName] = useState('');
+  const [adding, setAdding] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const current = s.spaces.find((x) => x.id === s.spaceId);
 
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && !(e.target as HTMLElement)?.closest?.('.menu-input') && setOpen(false);
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
     return () => {
@@ -32,6 +33,7 @@ export function SpaceSwitcher() {
       setEditing(null);
       setConfirm(null);
       setNewName('');
+      setAdding(false);
     }
   }, [open]);
 
@@ -44,7 +46,11 @@ export function SpaceSwitcher() {
     const n = newName.trim();
     if (!n) return;
     const sp = await s.createSpace(n);
-    if (sp) pick(sp.id);
+    if (sp) {
+      setAdding(false);
+      setNewName('');
+      pick(sp.id);
+    }
   };
   const rename = (id: string) => {
     if (draft.trim()) s.renameSpace(id, draft.trim());
@@ -128,16 +134,38 @@ export function SpaceSwitcher() {
             ),
           )}
           <div className="menu-sep" />
-          <form
-            className="menu-item new"
-            onSubmit={(e) => {
-              e.preventDefault();
-              create();
-            }}
-          >
-            <Plus size={14} />
-            <input className="menu-input" placeholder="New space" value={newName} onChange={(e) => setNewName(e.target.value)} />
-          </form>
+          {adding ? (
+            <form
+              className="menu-item new editing"
+              onSubmit={(e) => {
+                e.preventDefault();
+                create();
+              }}
+            >
+              <Plus size={14} />
+              <input
+                className="menu-input"
+                autoFocus
+                placeholder="Space name, e.g. Clients"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setAdding(false);
+                    setNewName('');
+                  }
+                }}
+              />
+              <button type="submit" className="menu-add" disabled={!newName.trim()}>
+                Add
+              </button>
+            </form>
+          ) : (
+            <button className="menu-item new" onClick={() => setAdding(true)}>
+              <Plus size={14} />
+              <span className="grow">New space</span>
+            </button>
+          )}
         </div>
       )}
     </div>
