@@ -91,6 +91,8 @@ h2.display { font-size: 26px; }
 .topnav-item { padding: 5px 11px; border-radius: 7px; color: var(--on-surface-variant); font-weight: 500; }
 .topnav-item:hover { color: var(--on-surface); background: var(--hover); }
 .topnav-item.active { color: var(--on-surface); background: var(--surface-container-high); }
+.entry-preview { font-size: 12.5px; color: var(--on-surface-variant); padding: 2px 2px 0; }
+.entry-preview.bad { color: var(--error); }
 .today-link { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; margin-right: 2px; }
 
 .search-btn {
@@ -100,6 +102,10 @@ h2.display { font-size: 26px; }
 .search-btn:hover { color: var(--on-surface); background: var(--surface-container); }
 .search-btn kbd { font-family: var(--font-mono); font-size: 10.5px; padding: 1px 6px; border-radius: 5px; background: var(--surface-container-high); color: var(--on-surface-variant); }
 @media (max-width: 1100px) { .search-btn span { display: none; } }
+/* Narrow windows: the right side keeps its size and Today shrinks to its icon, so nothing overlaps the tabs. */
+.topbar-right { flex: none; }
+@media (max-width: 900px) { .today-link .today-label { display: none; } .today-link { padding: 5px 8px; } }
+@media (max-width: 700px) { .search-btn kbd, .crumb-sep { display: none; } .topnav-item { padding: 5px 8px; } .topnav { margin-left: 0; } }
 
 .icon-btn { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--on-surface-variant); flex: none; }
 .icon-btn:hover { background: var(--hover); color: var(--on-surface); }

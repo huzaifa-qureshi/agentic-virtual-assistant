@@ -247,7 +247,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   api.post('/timer/resume', async (_req, res) => res.json(await need().resumeTimer()));
   api.post('/timer/stop', async (_req, res) => res.json(await need().stopTimer('app')));
   api.get('/time/entries', async (req, res) => res.json(await need().listEntries(req.query.from as string, req.query.to as string)));
-  api.post('/time/entries', async (req, res) => res.json(await need().addEntry({ ...(req.body ?? {}), source: 'manual' })));
+  // Entries added by hand are "manual", or "hours" when logged as a total for the day without clock times.
+  api.post('/time/entries', async (req, res) => res.json(await need().addEntry({ ...(req.body ?? {}), source: req.body?.source === 'hours' ? 'hours' : 'manual' })));
   api.delete('/time/entries/:id', async (req, res) => {
     await need().deleteEntry(req.params.id);
     res.json({ ok: true });

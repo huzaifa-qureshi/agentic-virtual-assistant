@@ -252,7 +252,7 @@ export const browserApi: Api = {
   resumeTimer: () => need().resumeTimer() as Promise<any>,
   stopTimer: () => need().stopTimer('app'),
   entries: (from, to) => need().listEntries(from, to),
-  addEntry: (e) => need().addEntry({ ...(e as any), source: 'manual' }),
+  addEntry: (e) => need().addEntry({ ...(e as any), source: e.source === 'hours' ? 'hours' : 'manual' }),
   deleteEntry: (id) => need().deleteEntry(id),
 
   subscribe(h) {

@@ -105,7 +105,7 @@ export function TopBar() {
         {/* Today always spans every project, so it sits apart from the project-scoped tabs. */}
         <Link to="/today" className={cx('topnav-item today-link', section === 'today' && 'active')} title="Everything planned or due today, across all projects">
           <CalendarDays size={14} />
-          Today
+          <span className="today-label">Today</span>
         </Link>
         <button className="search-btn" onClick={() => setUi({ command: true })}>
           <Search size={14} />

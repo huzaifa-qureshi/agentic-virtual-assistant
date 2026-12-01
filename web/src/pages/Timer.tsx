@@ -6,7 +6,7 @@ import { useLocation } from '../router';
 import { projectTone, projectVars } from '../theme';
 import { addDays, cx, entryMs, formatClock, formatDuration, fromDateKey, timerElapsed, toDateKey, weekdayShort } from '../util';
 import { startOfWeek } from '../../../src/core/dates';
-import { Dialog, Field, ProjectSelect } from '../components/ui';
+import { Dialog, Field, ProjectSelect, Segmented } from '../components/ui';
 
 function TimerCard() {
   const s = useStore();
@@ -286,6 +286,23 @@ function presetRange(p: Preset, today: string): [string, string] {
 
 const shortDate = (k: string) => fromDateKey(k).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 
+/** Entries logged as a number of hours for a day, without real clock times. */
+const HOURS_SOURCE = 'hours';
+const ENTRY_MODE_KEY = 'va.entry.mode';
+
+/** "6", "4.5", "4,5", "3:30", "3h 30m", "90m" → milliseconds; null if it doesn't read as hours. */
+function parseHours(raw: string): number | null {
+  const t = raw.trim().toLowerCase().replace(',', '.');
+  if (!t) return null;
+  let m = t.match(/^(\d+):(\d{1,2})$/);
+  if (m) return (Number(m[1]) * 60 + Number(m[2])) * 60_000;
+  m = t.match(/^(?:(\d+(?:\.\d+)?)\s*h)?\s*(?:(\d+)\s*m(?:in)?)?$/);
+  if (m && (m[1] || m[2])) return Math.round((Number(m[1] ?? 0) * 60 + Number(m[2] ?? 0)) * 60_000);
+  m = t.match(/^\d+(?:\.\d+)?$/);
+  if (m) return Math.round(Number(t) * 3_600_000);
+  return null;
+}
+
 function csvCell(v: string | number) {
   const t = String(v);
   return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
@@ -352,7 +369,8 @@ function Report({ color }: { color: (pid: string) => string }) {
       .reverse()
       .map((e) => {
         const st = new Date(e.start);
-        return [toDateKey(st), hm(st), hm(new Date(e.end)), (entryMs(e) / 3_600_000).toFixed(2), s.project(e.projectId)?.name ?? e.projectId, e.taskId ?? '', taskTitle(e.taskId), e.note ?? '']
+        const byHours = e.source === HOURS_SOURCE;
+        return [toDateKey(st), byHours ? '' : hm(st), byHours ? '' : hm(new Date(e.end)), (entryMs(e) / 3_600_000).toFixed(2), s.project(e.projectId)?.name ?? e.projectId, e.taskId ?? '', taskTitle(e.taskId), e.note ?? '']
           .map(csvCell)
           .join(',');
       });
@@ -464,7 +482,14 @@ function Report({ color }: { color: (pid: string) => string }) {
                   </td>
                   <td className="ellipsis">{taskTitle(e.taskId) || e.note || ''}</td>
                   <td className="mono small">
-                    {hm(st)}–{hm(en)}
+                    {e.source === HOURS_SOURCE ? (
+                      <span className="muted">hours only</span>
+                    ) : (
+                      <>
+                        {hm(st)}–{hm(en)}
+                        {toDateKey(en) !== toDateKey(st) && <span className="muted" title="Ends the next day"> +1</span>}
+                      </>
+                    )}
                   </td>
                   <td className="num mono">{formatDuration(entryMs(e))}</td>
                   <td>
@@ -498,12 +523,35 @@ function AddEntry({ onClose }: { onClose: () => void }) {
   const [projectId, setProjectId] = useState((focus && s.project(focus) ? focus : '') || s.projects.find((p) => p.status === 'active')?.id || '');
   const [taskId, setTaskId] = useState('');
   const [date, setDate] = useState(s.today);
+  const [mode, setMode] = useState<'range' | 'hours'>(() => (localStorage.getItem(ENTRY_MODE_KEY) === 'hours' ? 'hours' : 'range'));
   const [from, setFrom] = useState('09:00');
   const [to, setTo] = useState('10:00');
+  const [hours, setHours] = useState('');
   const [note, setNote] = useState('');
+
+  // "From – to": an end at or before the start means you worked past midnight.
+  const overnight = !!from && !!to && to <= from;
+  const rangeStart = new Date(`${date}T${from}`);
+  const rangeEnd = new Date(`${overnight ? addDays(date, 1) : date}T${to}`);
+  const rangeMs = rangeEnd.getTime() - rangeStart.getTime();
+  const hoursMs = parseHours(hours);
+  const ms = mode === 'range' ? rangeMs : hoursMs ?? 0;
+  const valid = !!projectId && !!date && ms > 0 && ms <= 24 * 3_600_000;
+
+  const pickMode = (m: 'range' | 'hours') => {
+    setMode(m);
+    localStorage.setItem(ENTRY_MODE_KEY, m);
+  };
   const submit = async () => {
+    if (!valid) return;
     try {
-      await api.addEntry({ projectId, taskId: taskId || null, start: new Date(`${date}T${from}`).toISOString(), end: new Date(`${date}T${to}`).toISOString(), note });
+      if (mode === 'range') {
+        await api.addEntry({ projectId, taskId: taskId || null, start: rangeStart.toISOString(), end: rangeEnd.toISOString(), note });
+      } else {
+        // Hours without clock times: saved as a block from 09:00 that day, marked so it shows as hours only.
+        const start = new Date(`${date}T09:00`);
+        await api.addEntry({ projectId, taskId: taskId || null, start: start.toISOString(), end: new Date(start.getTime() + ms).toISOString(), note, source: HOURS_SOURCE });
+      }
       onClose();
     } catch (e) {
       s.toast(e instanceof Error ? e.message : String(e), 'error');
@@ -533,16 +581,55 @@ function AddEntry({ onClose }: { onClose: () => void }) {
               ))}
           </select>
         </Field>
-        <div className="field-row three">
-          <Field label="Date">
-            <input className="input" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-          </Field>
-          <Field label="From">
-            <input className="input" type="time" value={from} onChange={(e) => setFrom(e.target.value)} />
-          </Field>
-          <Field label="To">
-            <input className="input" type="time" value={to} onChange={(e) => setTo(e.target.value)} />
-          </Field>
+        <Segmented
+          value={mode}
+          onChange={pickMode}
+          options={[
+            { value: 'range', label: 'From – to' },
+            { value: 'hours', label: 'Total hours' },
+          ]}
+        />
+        {mode === 'range' ? (
+          <div className="field-row three">
+            <Field label="Date">
+              <input className="input" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+            </Field>
+            <Field label="From">
+              <input className="input" type="time" value={from} onChange={(e) => setFrom(e.target.value)} />
+            </Field>
+            <Field label="To">
+              <input className="input" type="time" value={to} onChange={(e) => setTo(e.target.value)} />
+            </Field>
+          </div>
+        ) : (
+          <div className="field-row two">
+            <Field label="Date">
+              <input className="input" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+            </Field>
+            <Field label="Hours worked">
+              <input className="input" autoFocus inputMode="decimal" placeholder="e.g. 6, 4.5 or 3:30" value={hours} onChange={(e) => setHours(e.target.value)} />
+            </Field>
+          </div>
+        )}
+        {mode === 'hours' && (
+          <div className="datefield">
+            {[1, 2, 4, 6, 8].map((h) => (
+              <button key={h} type="button" className={cx('chip', hoursMs === h * 3_600_000 && 'on')} onClick={() => setHours(String(h))}>
+                {h}h
+              </button>
+            ))}
+          </div>
+        )}
+        <div className={cx('entry-preview', ms > 24 * 3_600_000 && 'bad')}>
+          {mode === 'range'
+            ? rangeMs > 0
+              ? `${formatDuration(rangeMs)}${overnight ? ` · ends next day (${shortDate(addDays(date, 1))}), counted on ${shortDate(date)}` : ''}`
+              : 'Pick a start and end time'
+            : hoursMs
+              ? ms > 24 * 3_600_000
+                ? 'At most 24 hours per entry'
+                : `${formatDuration(hoursMs)} on ${shortDate(date)}`
+              : 'Type hours like 6, 4.5 or 3:30'}
         </div>
         <Field label="Note">
           <input className="input" value={note} onChange={(e) => setNote(e.target.value)} />
@@ -551,7 +638,7 @@ function AddEntry({ onClose }: { onClose: () => void }) {
           <button type="button" className="btn text" onClick={onClose}>
             Cancel
           </button>
-          <button className="btn filled" disabled={!projectId}>
+          <button className="btn filled" disabled={!valid}>
             Add entry
           </button>
         </div>
