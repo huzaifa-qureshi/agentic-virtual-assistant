@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronsUpDown, LayoutGrid, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useStore } from '../store';
+import { navigate } from '../router';
+import { setFocusProject } from '../focus';
 import { projectVars } from '../theme';
 import { cx } from '../util';
 
@@ -41,6 +43,9 @@ export function SpaceSwitcher() {
   const pick = (id: string | null) => {
     s.setSpace(id);
     setOpen(false);
+    // Picking "All projects" or a space leaves any project and opens the projects overview for it.
+    setFocusProject(null);
+    navigate('/projects');
   };
   const create = async () => {
     const n = newName.trim();

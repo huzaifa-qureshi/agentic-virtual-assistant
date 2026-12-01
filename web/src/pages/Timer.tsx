@@ -14,11 +14,19 @@ function TimerCard() {
   const t = s.timer;
   useTick(!!t?.running);
   const firstActive = s.projects.find((p) => p.status === 'active');
-  const [projectId, setProjectId] = useState(query.get('project') || firstActive?.id || '');
+  const focus = query.get('project');
+  const [projectId, setProjectId] = useState(focus || firstActive?.id || '');
   const [taskId, setTaskId] = useState('');
   useEffect(() => {
     if (!projectId && firstActive) setProjectId(firstActive.id);
   }, [firstActive, projectId]);
+  // Coming in from a project picks that project.
+  useEffect(() => {
+    if (focus) {
+      setProjectId(focus);
+      setTaskId('');
+    }
+  }, [focus]);
 
   const shownProject = s.project(t ? t.projectId : projectId);
   const openTasks = s.tasks.filter((x) => x.projectId === projectId && x.status !== 'done');
@@ -285,7 +293,9 @@ function csvCell(v: string | number) {
 
 function Report({ color }: { color: (pid: string) => string }) {
   const s = useStore();
-  const [projectId, setProjectId] = useState('');
+  const focus = useLocation().query.get('project') ?? '';
+  const [projectId, setProjectId] = useState(focus);
+  useEffect(() => setProjectId(focus), [focus]);
   const [preset, setPreset] = useState<Preset>('this-week');
   const [[from, to], setRange] = useState(() => presetRange('this-week', s.today));
   const [entries, setEntries] = useState<TimeEntry[]>([]);
@@ -484,7 +494,8 @@ function Report({ color }: { color: (pid: string) => string }) {
 
 function AddEntry({ onClose }: { onClose: () => void }) {
   const s = useStore();
-  const [projectId, setProjectId] = useState(s.projects.find((p) => p.status === 'active')?.id ?? '');
+  const focus = useLocation().query.get('project');
+  const [projectId, setProjectId] = useState((focus && s.project(focus) ? focus : '') || s.projects.find((p) => p.status === 'active')?.id || '');
   const [taskId, setTaskId] = useState('');
   const [date, setDate] = useState(s.today);
   const [from, setFrom] = useState('09:00');

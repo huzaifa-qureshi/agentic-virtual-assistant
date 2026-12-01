@@ -1,7 +1,10 @@
-import { ArrowUpCircle, Pause, Play, Search, Settings, Square } from 'lucide-react';
+import { useEffect } from 'react';
+import { ArrowUpCircle, CalendarDays, Pause, Play, Search, Settings, Square } from 'lucide-react';
 import { updates, useUpdates } from '../updates';
 import { SpaceSwitcher } from './SpaceSwitcher';
+import { ProjectSwitcher } from './ProjectSwitcher';
 import { Link, useLocation } from '../router';
+import { focusFromLocation, useFocusProject } from '../focus';
 import { useStore, useTick } from '../store';
 import { cx, formatClock, timerElapsed } from '../util';
 import { projectVars } from '../theme';
@@ -30,16 +33,28 @@ export function PixelMark({ size = 22 }: { size?: number }) {
 const NAV = [
   { to: '/projects', label: 'Projects', match: 'projects' },
   { to: '/tasks', label: 'Tasks', match: 'tasks' },
-  { to: '/today', label: 'Today', match: 'today' },
   { to: '/timer', label: 'Timer', match: 'timer' },
 ];
 
 export function TopBar() {
-  const { app, timer, project, dark, setUi, pauseTimer, resumeTimer, stopTimer, tasks } = useStore();
-  const { parts } = useLocation();
+  const { app, timer, project, dark, setUi, pauseTimer, resumeTimer, stopTimer, tasks, spaceId } = useStore();
+  const { parts, query } = useLocation();
   useTick(!!timer?.running);
   const section = parts[0];
-  const crumbProject = (section === 'projects' || section === 'tasks') && parts[1] ? project(parts[1]) : undefined;
+  const here = location.pathname + location.search;
+  useEffect(() => focusFromLocation(parts, query), [here]); // eslint-disable-line react-hooks/exhaustive-deps
+  const focusId = useFocusProject();
+  // The project you're in, unless it's gone, archived, or outside the space in view.
+  const fp = focusId ? project(focusId) : undefined;
+  const crumbProject = fp && fp.status !== 'archived' && (!spaceId || fp.spaceId === spaceId) ? fp : undefined;
+  const nav = NAV.map((n) => {
+    if (!crumbProject) return n;
+    const id = encodeURIComponent(crumbProject.id);
+    if (n.match === 'projects') return { ...n, to: `/projects/${id}` };
+    if (n.match === 'tasks') return { ...n, to: `/tasks/${id}` };
+    if (n.match === 'timer') return { ...n, to: `/timer?project=${id}` };
+    return n;
+  });
   const tp = timer ? project(timer.projectId) : undefined;
   const tt = timer?.taskId ? tasks.find((t) => t.id === timer.taskId) : undefined;
   const update = useUpdates();
@@ -55,14 +70,11 @@ export function TopBar() {
         {crumbProject && (
           <>
             <span className="crumb-slash">/</span>
-            <Link to={`/projects/${crumbProject.id}`} className="crumb" style={projectVars(crumbProject.color, dark)}>
-              <span className="crumb-dot project" />
-              {crumbProject.name}
-            </Link>
+            <ProjectSwitcher current={crumbProject} />
           </>
         )}
         <nav className="topnav">
-          {NAV.map((n) => (
+          {nav.map((n) => (
             <Link key={n.to} to={n.to} className={cx('topnav-item', section === n.match && 'active')}>
               {n.label}
             </Link>
@@ -77,7 +89,7 @@ export function TopBar() {
         )}
         {timer && tp && (
           <div className={cx('timer-pill', timer.running && 'running')} style={projectVars(tp.color, dark)}>
-            <Link to="/timer" className="timer-pill-main" title={tt ? `${tt.id} ${tt.title}` : tp.name}>
+            <Link to={crumbProject ? `/timer?project=${encodeURIComponent(crumbProject.id)}` : '/timer'} className="timer-pill-main" title={tt ? `${tt.id} ${tt.title}` : tp.name}>
               <span className="timer-pill-dot" />
               <span className="timer-pill-name">{tt ? tt.title : tp.name}</span>
               <span className="mono">{formatClock(timerElapsed(timer))}</span>
@@ -90,6 +102,11 @@ export function TopBar() {
             </button>
           </div>
         )}
+        {/* Today always spans every project, so it sits apart from the project-scoped tabs. */}
+        <Link to="/today" className={cx('topnav-item today-link', section === 'today' && 'active')} title="Everything planned or due today, across all projects">
+          <CalendarDays size={14} />
+          Today
+        </Link>
         <button className="search-btn" onClick={() => setUi({ command: true })}>
           <Search size={14} />
           <span>Search or run a command</span>
