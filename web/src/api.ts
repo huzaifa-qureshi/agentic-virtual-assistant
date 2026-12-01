@@ -1,7 +1,7 @@
-import type { ActiveTimer, Board, BoardItem, Codebase, DocInfo, Priority, Project, ProjectLink, Space, Task, TaskStatus, TimeEntry, WorkspaceSettings } from '../../src/core/types';
+import type { ActiveTimer, Board, BoardItem, BoardScreen, Codebase, DocInfo, Priority, Project, ProjectLink, Space, Task, TaskStatus, TimeEntry, WorkspaceSettings } from '../../src/core/types';
 import { browserApi } from './browser/backend';
 
-export type { ActiveTimer, Board, BoardItem, Codebase, DocInfo, Priority, Project, ProjectLink, Space, Task, TaskStatus, TimeEntry, WorkspaceSettings };
+export type { ActiveTimer, Board, BoardItem, BoardScreen, Codebase, DocInfo, Priority, Project, ProjectLink, Space, Task, TaskStatus, TimeEntry, WorkspaceSettings };
 
 /**
  * Where the data comes from:
@@ -60,7 +60,7 @@ export interface GitInfo {
 }
 
 export type NewBoardItem = Partial<BoardItem> & { type: BoardItem['type'] };
-export type BoardPatch = { items?: Array<Partial<BoardItem> & { id: string }>; nodes?: Board['nodes'] };
+export type BoardPatch = { items?: Array<Partial<BoardItem> & { id: string }>; nodes?: Board['nodes']; screens?: BoardScreen[] };
 
 export interface McpClientStatus {
   id: 'claude' | 'codex';
@@ -151,6 +151,7 @@ const httpApi = {
   addBoardItems: (id: string, items: NewBoardItem[]) => req<{ board: Board; added: BoardItem[] }>('POST', `/projects/${enc(id)}/board/items`, { items }),
   patchBoard: (id: string, patch: BoardPatch) => req<Board>('PATCH', `/projects/${enc(id)}/board`, patch),
   removeBoardItems: (id: string, ids: string[]) => req<Board>('POST', `/projects/${enc(id)}/board/remove`, { ids }),
+  deleteBoardScreen: (id: string, screen: string) => req<Board>('DELETE', `/projects/${enc(id)}/board/screens/${enc(screen)}`),
   async uploadBoardAsset(id: string, file: Blob, name: string): Promise<{ file: string; name: string; size: number }> {
     let res: Response;
     try {

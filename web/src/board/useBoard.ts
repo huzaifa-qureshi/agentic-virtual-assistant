@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, type Board, type BoardItem, type BoardPatch, type NewBoardItem } from '../api';
+import { api, type Board, type BoardItem, type BoardPatch, type BoardScreen, type NewBoardItem } from '../api';
 import { useStore } from '../store';
 
 export const newId = () => `b_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
@@ -127,12 +127,35 @@ export function useBoard(projectId: string) {
     [projectId, run], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
+  /** Add or rename screens (the full list, in order). */
+  const setScreens = useCallback(
+    async (screens: BoardScreen[]) => {
+      await run(
+        (b) => ({ ...b, screens }),
+        () => api.patchBoard(projectId, { screens }),
+      );
+    },
+    [projectId, run],
+  );
+
+  /** Remove a screen and everything on it (its files go to the workspace trash). */
+  const deleteScreen = useCallback(
+    async (screenId: string) => {
+      await run(
+        (b) => ({ ...b, screens: b.screens.filter((s) => s.id !== screenId), items: b.items.filter((i) => i.screen !== screenId) }),
+        () => api.deleteBoardScreen(projectId, screenId),
+      );
+      undos.current = [];
+    },
+    [projectId, run],
+  );
+
   const undo = useCallback(async () => {
     const u = undos.current.pop();
     if (u) await u();
   }, []);
 
-  return { board, add, patch, remove, undo, reload: load };
+  return { board, add, patch, remove, undo, setScreens, deleteScreen, reload: load };
 }
 
 export type BoardApi = ReturnType<typeof useBoard>;

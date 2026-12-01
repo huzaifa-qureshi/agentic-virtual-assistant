@@ -185,6 +185,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   api.post('/projects/:id/board/items', async (req, res) => res.json(await need().addBoardItems(req.params.id, req.body?.items ?? [], 'user')));
   api.patch('/projects/:id/board', async (req, res) => res.json(await need().patchBoard(req.params.id, req.body ?? {})));
   api.post('/projects/:id/board/remove', async (req, res) => res.json(await need().removeBoardItems(req.params.id, req.body?.ids ?? [])));
+  api.delete('/projects/:id/board/screens/:screen', async (req, res) => res.json(await need().deleteBoardScreen(req.params.id, req.params.screen)));
   api.post('/projects/:id/board/assets', express.raw({ type: () => true, limit: '100mb' }), async (req, res) => {
     const data = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
     if (!data.length) throw httpError(400, 'Empty file.');

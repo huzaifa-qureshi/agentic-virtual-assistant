@@ -5,6 +5,7 @@ import {
   type ActiveTimer,
   type Board,
   type BoardItem,
+  type BoardScreen,
   type Codebase,
   type DailyPlan,
   type DocInfo,
@@ -21,7 +22,7 @@ import {
 } from './types';
 import { parseMd, shortId, slugify, stringifyMd } from './fsutil';
 import { baseName, joinPath, NotFoundError, type Storage } from './storage';
-import { ASSETS_DIR, BOARD_DIR, BOARD_FILE, BOARD_MD, boardMarkdown, emptyBoard, MAX_ASSET_BYTES, normalizeBoard, safeAssetName } from './board';
+import { ASSETS_DIR, BOARD_DIR, BOARD_FILE, BOARD_MD, boardMarkdown, emptyBoard, itemScreen, MAIN_SCREEN, MAX_ASSET_BYTES, normalizeBoard, normalizeScreens, safeAssetName } from './board';
 import { isDateKey, nowIso, resolveDate, toDateKey } from './dates';
 import { buildDailyPlan } from './daily';
 import { AGENTS_MD, README_MD } from './templates';
@@ -461,6 +462,7 @@ export class Workspace {
           createdAt: raw.createdAt ?? nowIso(),
           createdBy: raw.createdBy ?? createdBy,
         };
+        item.screen = itemScreen(item, board.screens);
         board.items.push(item);
         added.push(item);
       }
@@ -469,18 +471,40 @@ export class Workspace {
   }
 
   /** Move, resize or edit items, and/or move the built-in cards. */
-  async patchBoard(ref: string, patch: { items?: Array<Partial<BoardItem> & { id: string }>; nodes?: Board['nodes'] }): Promise<Board> {
+  async patchBoard(ref: string, patch: { items?: Array<Partial<BoardItem> & { id: string }>; nodes?: Board['nodes']; screens?: BoardScreen[] }): Promise<Board> {
     const p = await this.requireProject(ref);
     return this.lock(async () => {
       const board = await this.readBoard(p);
+      if (patch.screens) {
+        // Adding and renaming only: a screen left out keeps existing (use deleteBoardScreen to remove one).
+        const next = normalizeScreens(patch.screens);
+        const kept = board.screens.filter((s) => !next.some((n) => n.id === s.id));
+        board.screens = normalizeScreens([...next, ...kept]);
+      }
       for (const ch of patch.items ?? []) {
         const it = board.items.find((i) => i.id === ch.id);
         if (!it) continue;
         for (const k of ['x', 'y', 'w', 'h', 'z'] as const) if (typeof ch[k] === 'number' && Number.isFinite(ch[k])) it[k] = Math.round(ch[k]!);
         for (const k of ['color', 'text', 'url', 'name', 'meta'] as const) if (ch[k] !== undefined) (it as any)[k] = ch[k];
+        if (typeof ch.screen === 'string') it.screen = itemScreen({ ...it, screen: ch.screen }, board.screens);
       }
       if (patch.nodes) board.nodes = { ...board.nodes, ...patch.nodes };
       return this.writeBoard(p, board);
+    });
+  }
+
+  /** Remove a screen and everything on it (files go to the trash like removed items). The main screen stays. */
+  async deleteBoardScreen(ref: string, screenId: string): Promise<Board> {
+    if (screenId === MAIN_SCREEN) throw new Error('The Project screen holds the project cards and cannot be deleted.');
+    const p = await this.requireProject(ref);
+    const board = await this.getBoard(p.id);
+    if (!board.screens.some((s) => s.id === screenId)) return board;
+    const ids = board.items.filter((i) => itemScreen(i, board.screens) === screenId).map((i) => i.id);
+    if (ids.length) await this.removeBoardItems(p.id, ids);
+    return this.lock(async () => {
+      const b = await this.readBoard(p);
+      b.screens = b.screens.filter((s) => s.id !== screenId);
+      return this.writeBoard(p, b);
     });
   }
 

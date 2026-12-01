@@ -215,6 +215,7 @@ export const browserApi: Api = {
   addBoardItems: (id, items) => need().addBoardItems(id, items, 'user'),
   patchBoard: (id, patch) => need().patchBoard(id, patch),
   removeBoardItems: (id, ids) => need().removeBoardItems(id, ids),
+  deleteBoardScreen: (id, screen) => need().deleteBoardScreen(id, screen),
   uploadBoardAsset: async (id, file, name) => need().saveBoardAsset(id, name, new Uint8Array(await file.arrayBuffer())),
   async boardAssetUrl(id, file) {
     const w = need();

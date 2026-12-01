@@ -6,7 +6,7 @@ import { isWorkspaceDir, openWorkspace } from '../core/node-storage';
 import { readConfig } from '../core/config';
 import { addDays, resolveDate, startOfWeek, toDateKey } from '../core/dates';
 import { PRIORITIES, TASK_STATUSES, type BoardItem, type Task } from '../core/types';
-import { IMAGE_EXT, itemsInSection, placeNewItem, VIDEO_EXT } from '../core/board';
+import { IMAGE_EXT, itemsInSection, MAIN_SCREEN, placeNewItem, screenItems, VIDEO_EXT } from '../core/board';
 import fsp from 'node:fs/promises';
 import nodePath from 'node:path';
 
@@ -220,7 +220,7 @@ server.registerTool(
   {
     title: 'Get project board',
     description:
-      "What the user pinned on the project's board: notes, links, images, videos and files, grouped by section. Files come with absolute paths you can open (e.g. inspiration screenshots). Use it as context for design and implementation.",
+      "What the user pinned on the project's board: notes, links, images, videos and files, grouped by screen (canvas, e.g. \"Project\", \"Inspiration\") and section. Files come with absolute paths you can open (e.g. inspiration screenshots). Use it as context for design and implementation.",
     inputSchema: { project: z.string().describe('Project id, key or name.') },
   },
   wrap(async ({ project }: { project: string }) => {
@@ -238,17 +238,23 @@ server.registerTool(
       file: abs(i.file),
       createdBy: i.createdBy,
     });
-    const sections = board.items.filter((i) => i.type === 'section');
-    const content = board.items.filter((i) => i.type !== 'section');
-    const used = new Set<string>();
+    const screen = (screenId: string) => {
+      const items = screenItems(board, screenId);
+      const sections = items.filter((i) => i.type === 'section');
+      const content = items.filter((i) => i.type !== 'section');
+      const used = new Set<string>();
+      return {
+        sections: sections.map((s) => {
+          const inside = itemsInSection(content, s);
+          inside.forEach((i) => used.add(i.id));
+          return { title: s.text || 'Section', items: inside.map(view) };
+        }),
+        unsorted: content.filter((i) => !used.has(i.id)).map(view),
+      };
+    };
     return {
       boardMarkdown: nodePath.join(ws.root, 'projects', p.id, 'board', 'BOARD.md'),
-      sections: sections.map((s) => {
-        const inside = itemsInSection(content, s);
-        inside.forEach((i) => used.add(i.id));
-        return { title: s.text || 'Section', items: inside.map(view) };
-      }),
-      unsorted: content.filter((i) => !used.has(i.id)).map(view),
+      screens: board.screens.map((s) => ({ name: s.name, ...screen(s.id) })),
     };
   }),
 );
@@ -258,27 +264,35 @@ server.registerTool(
   {
     title: 'Pin to project board',
     description:
-      "Pin a note, a link, or a local file (screenshot, PDF, video…) on the project's board so the user sees it in the app. Optionally inside a section (created if missing). Give exactly one of note, link or filePath.",
+      "Pin a note, a link, or a local file (screenshot, PDF, video…) on the project's board so the user sees it in the app. Lands on the Inspiration screen unless you name another screen (created if missing). Optionally inside a section (created if missing). Give exactly one of note, link or filePath.",
     inputSchema: {
       project: z.string().describe('Project id, key or name.'),
       note: z.string().optional().describe('Markdown text for a note card.'),
       link: z.string().optional().describe('URL for a link card.'),
       filePath: z.string().optional().describe('Absolute path of a local file to copy onto the board.'),
-      section: z.string().optional().describe('Section title, e.g. "Inspiration" or "Spec".'),
+      screen: z.string().optional().describe('Screen (canvas) name, e.g. "Inspiration" (default) or "Project".'),
+      section: z.string().optional().describe('Section title within the screen, e.g. "Moodboard" or "Spec".'),
     },
   },
-  wrap(async (args: { project: string; note?: string; link?: string; filePath?: string; section?: string }) => {
+  wrap(async (args: { project: string; note?: string; link?: string; filePath?: string; screen?: string; section?: string }) => {
     const ws = await workspace();
     const p = await ws.requireProject(args.project);
     const by = agentName();
     if ([args.note, args.link, args.filePath].filter(Boolean).length !== 1) throw new Error('Give exactly one of note, link or filePath.');
     let board = await ws.getBoard(p.id);
+    const wantedScreen = (args.screen ?? 'Inspiration').trim();
+    let target = board.screens.find((s) => s.name.toLowerCase() === wantedScreen.toLowerCase() || s.id === wantedScreen);
+    if (!target && args.screen) {
+      target = { id: `s_${Date.now().toString(36)}`, name: wantedScreen };
+      board = await ws.patchBoard(p.id, { screens: [...board.screens, target] });
+    }
+    const screenId = target?.id ?? MAIN_SCREEN;
     let section: BoardItem | null = null;
     if (args.section) {
-      section = board.items.find((i) => i.type === 'section' && (i.text ?? '').toLowerCase() === args.section!.toLowerCase()) ?? null;
+      section = screenItems(board, screenId).find((i) => i.type === 'section' && (i.text ?? '').toLowerCase() === args.section!.toLowerCase()) ?? null;
       if (!section) {
-        const at = placeNewItem(board, 640, 420);
-        const r = await ws.addBoardItems(p.id, [{ type: 'section', text: args.section, x: at.x, y: at.y, w: 640, h: 420, color: '#4F8EF7' }], by);
+        const at = placeNewItem(board, 640, 420, null, screenId);
+        const r = await ws.addBoardItems(p.id, [{ type: 'section', text: args.section, screen: screenId, x: at.x, y: at.y, w: 640, h: 420, color: '#4F8EF7' }], by);
         board = r.board;
         section = r.added[0];
       }
@@ -295,9 +309,10 @@ server.registerTool(
       const type = IMAGE_EXT.test(src) ? 'image' : VIDEO_EXT.test(src) ? 'video' : 'file';
       item = { type, file: saved.file, name: saved.name, size: saved.size, w: type === 'file' ? 260 : 360, h: type === 'file' ? 76 : type === 'video' ? 203 : 240 };
     }
-    const at = placeNewItem(board, item.w!, item.h!, section);
-    const { added } = await ws.addBoardItems(p.id, [{ ...item, ...at }], by);
-    return { added: added[0], section: section?.text, note: 'It shows on the project board in the app right away.' };
+    const at = placeNewItem(board, item.w!, item.h!, section, screenId);
+    const { added } = await ws.addBoardItems(p.id, [{ ...item, ...at, screen: screenId }], by);
+    const screenName = board.screens.find((s) => s.id === screenId)?.name;
+    return { added: added[0], screen: screenName, section: section?.text, note: 'It shows on the project board in the app right away.' };
   }),
 );
 

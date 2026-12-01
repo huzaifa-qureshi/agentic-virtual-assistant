@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  Bot, Check, Copy, ExternalLink, FileDown, Frame, ImagePlus, LayoutGrid, Link2, Maximize, Minus, Palette, Plus, StickyNote, Trash2, X,
+  Bot, Check, Copy, ExternalLink, FileDown, Frame, ImagePlus, Layers, LayoutGrid, Link2, Maximize, Minus, Palette, Plus, StickyNote, Trash2, X,
 } from 'lucide-react';
-import { api, MODE, type BoardItem, type NewBoardItem, type Project } from '../api';
+import { api, MODE, type BoardItem, type BoardScreen, type NewBoardItem, type Project } from '../api';
 import { useStore } from '../store';
 import { projectVars } from '../theme';
 import { cx } from '../util';
-import { boardMarkdown, IMAGE_EXT, itemsInSection, VIDEO_EXT } from '../../../src/core/board';
-import { useBoard } from './useBoard';
+import { boardMarkdown, IMAGE_EXT, itemsInSection, MAIN_SCREEN, screenItems, VIDEO_EXT } from '../../../src/core/board';
+import { newId, useBoard } from './useBoard';
 import { FileBody, ImageBody, LinkBody, NOTE_COLORS, NoteBody, SwatchBody, useAssetUrl, VideoBody } from './items';
+import { ScreenSwitcher } from './ScreenSwitcher';
 
 export interface SystemNode {
   id: string;
@@ -34,9 +35,30 @@ type Drag =
 
 const isTyping = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 
-export function Board({ project, systemNodes, head }: { project: Project; systemNodes: SystemNode[]; head: ReactNode }) {
+type View = { x: number; y: number; k: number };
+
+export function Board({
+  project,
+  systemNodes: allNodes,
+  head,
+  screen: wanted,
+  onScreen,
+}: {
+  project: Project;
+  systemNodes: SystemNode[];
+  head: ReactNode;
+  /** Screen (canvas) to show; unknown ids fall back to the main screen. */
+  screen: string;
+  onScreen: (id: string) => void;
+}) {
   const s = useStore();
-  const { board, add, patch, remove, undo } = useBoard(project.id);
+  const { board, add: addRaw, patch, remove, undo, setScreens, deleteScreen } = useBoard(project.id);
+  const screens = board?.screens ?? [];
+  const screen = !board || screens.some((x) => x.id === wanted) ? wanted : MAIN_SCREEN;
+  // The project cards live on the main screen only.
+  const systemNodes = screen === MAIN_SCREEN ? allNodes : [];
+  // Everything added from here lands on the screen in view.
+  const add = (list: NewBoardItem[], opts?: { undo?: boolean }) => addRaw(list.map((i) => ({ screen, ...i })), opts);
   const wrap = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const colorInput = useRef<HTMLInputElement>(null);
@@ -52,7 +74,7 @@ export function Board({ project, systemNodes, head }: { project: Project; system
   const [colorFor, setColorFor] = useState<string | null>(null);
   const drag = useRef<Drag | null>(null);
   const pointer = useRef<{ x: number; y: number } | null>(null);
-  const items = board?.items ?? [];
+  const items = useMemo(() => (board ? screenItems(board, screen) : []), [board, screen]);
 
   // ---------- coordinates ----------
   const toBoard = useCallback(
@@ -68,11 +90,22 @@ export function Board({ project, systemNodes, head }: { project: Project; system
   };
   const dropPoint = () => pointer.current ?? center();
 
+  // Each screen keeps its own pan and zoom while the project is open.
+  const views = useRef<Record<string, View>>({});
+  // Which screen `view` belongs to; until the first placement it belongs to none.
+  const viewOf = useRef<{ project: string; screen: string } | null>(null);
+  if (viewOf.current?.project === project.id) views.current[viewOf.current.screen] = view;
   useEffect(() => {
+    if (viewOf.current?.project !== project.id) views.current = {};
+    viewOf.current = { project: project.id, screen };
     const r = wrap.current?.getBoundingClientRect();
-    if (r) setView({ x: r.width / 2, y: r.height / 2.4, k: 1 });
+    const saved = views.current[screen];
+    if (saved) setView(saved);
+    else if (r) setView({ x: r.width / 2, y: r.height / 2.4, k: 1 });
     setSel([]);
-  }, [project.id]);
+    setEditing(null);
+    setPopover(null);
+  }, [project.id, screen]);
 
   // ---------- built-in cards: saved spot, or the first free grid slot ----------
   const nodePos = useMemo(() => {
@@ -351,6 +384,20 @@ export function Board({ project, systemNodes, head }: { project: Project; system
     }
     return copy(it.text ?? '', 'Note');
   };
+  /** Send items to another screen; a section takes what's inside it along. */
+  const moveTo = (ids: string[], to: string) => {
+    const moving = new Set(ids);
+    for (const id of ids) {
+      const sec = items.find((i) => i.id === id && i.type === 'section');
+      if (sec) itemsInSection(items, sec).forEach((i) => moving.add(i.id));
+    }
+    patch({ items: [...moving].map((id) => ({ id, screen: to })) });
+    setSel([]);
+    setHover(null);
+    const name = screens.find((x) => x.id === to)?.name ?? 'screen';
+    s.toast(`Moved ${moving.size === 1 ? '1 item' : `${moving.size} items`} to ${name} (Ctrl Z to undo)`);
+  };
+
   const openItem = async (it: BoardItem) => {
     if (it.type === 'image' || it.type === 'video') return setLightbox(it);
     if (it.type === 'link' && it.url) return void window.open(it.url, '_blank', 'noopener');
@@ -532,6 +579,7 @@ export function Board({ project, systemNodes, head }: { project: Project; system
 
         {barFor && !editing && (
           <ItemBar
+            key={barFor.id}
             item={geo(barFor)}
             onOpen={barFor.type === 'note' || barFor.type === 'section' ? undefined : () => openItem(barFor)}
             onCopy={() => forClaude(barFor)}
@@ -542,6 +590,8 @@ export function Board({ project, systemNodes, head }: { project: Project; system
             }}
             onColor={barFor.type === 'note' || barFor.type === 'section' ? (c) => patch({ items: [{ id: barFor.id, color: c }] }) : undefined}
             onHover={(on) => setHover(on ? barFor.id : null)}
+            screens={screens.filter((x) => x.id !== screen)}
+            onMove={(to) => moveTo(sel.includes(barFor.id) ? sel : [barFor.id], to)}
           />
         )}
 
@@ -551,6 +601,25 @@ export function Board({ project, systemNodes, head }: { project: Project; system
       {head}
 
       {!items.length && board && <div className="board-hint">Paste or drop anything here</div>}
+
+      {board && (
+        <ScreenSwitcher
+          screens={screens}
+          current={screen}
+          counts={Object.fromEntries(screens.map((x) => [x.id, screenItems(board, x.id).length]))}
+          onPick={onScreen}
+          onAdd={async (name) => {
+            const id = newId().replace(/^b_/, 's_');
+            await setScreens([...screens, { id, name }]);
+            onScreen(id);
+          }}
+          onRename={(id, name) => setScreens(screens.map((x) => (x.id === id ? { ...x, name } : x)))}
+          onDelete={async (id) => {
+            if (id === screen) onScreen(MAIN_SCREEN);
+            await deleteScreen(id);
+          }}
+        />
+      )}
 
       <div className="board-ui board-toolbar">
         <ToolBtn title="Note (or double-click the board)" onClick={() => addNote('', center())}>
@@ -616,13 +685,15 @@ export function Board({ project, systemNodes, head }: { project: Project; system
         <button className="icon-btn" onClick={fit} title="Fit everything">
           <Maximize size={14} />
         </button>
-        <button
-          className="icon-btn"
-          title="Tidy up the project cards"
-          onClick={() => patch({ nodes: Object.fromEntries(systemNodes.map((n, i) => [n.id, defaultPos(i)])) })}
-        >
-          <LayoutGrid size={14} />
-        </button>
+        {systemNodes.length > 0 && (
+          <button
+            className="icon-btn"
+            title="Tidy up the project cards"
+            onClick={() => patch({ nodes: Object.fromEntries(systemNodes.map((n, i) => [n.id, defaultPos(i)])) })}
+          >
+            <LayoutGrid size={14} />
+          </button>
+        )}
       </div>
 
       <input
@@ -674,6 +745,8 @@ function ItemBar({
   onDelete,
   onColor,
   onHover,
+  screens,
+  onMove,
 }: {
   item: BoardItem;
   onOpen?: () => void;
@@ -681,8 +754,12 @@ function ItemBar({
   onDelete: () => void;
   onColor?: (c: string) => void;
   onHover: (on: boolean) => void;
+  /** Other screens this item can move to. */
+  screens: BoardScreen[];
+  onMove: (screenId: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const [moving, setMoving] = useState(false);
   return (
     <div
       className="board-ui item-bar"
@@ -711,6 +788,23 @@ function ItemBar({
       >
         {copied ? <Check size={13} /> : item.file ? <Bot size={13} /> : <Copy size={13} />}
       </button>
+      {screens.length > 0 && (
+        <div className="tool-wrap">
+          <button className={cx('icon-btn xs', moving && 'on')} title="Move to another screen" onClick={() => setMoving((m) => !m)}>
+            <Layers size={13} />
+          </button>
+          {moving && (
+            <div className="tool-pop menu-list move-pop">
+              <div className="tool-pop-title">Move to screen</div>
+              {screens.map((sc) => (
+                <button key={sc.id} className="menu-item" onClick={() => onMove(sc.id)}>
+                  <Layers size={13} /> <span className="ellipsis">{sc.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       <button className="icon-btn xs" title="Delete (Ctrl Z to undo)" onClick={onDelete}>
         <Trash2 size={13} />
       </button>

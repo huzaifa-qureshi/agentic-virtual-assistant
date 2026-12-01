@@ -57,10 +57,20 @@ export interface BoardItem {
   meta?: { title?: string; description?: string; image?: string; site?: string } | null;
   createdAt: string;
   createdBy?: string;
+  /** Screen (canvas) the item sits on; missing means the main "Project" screen. */
+  screen?: string;
+}
+
+/** One canvas of a project's board, like a page in Figma. "main" holds the built-in cards. */
+export interface BoardScreen {
+  id: string;
+  name: string;
 }
 
 export interface Board {
   version: 1;
+  /** Canvases of the board; "main" is always first. */
+  screens: BoardScreen[];
   /** Positions of the built-in cards (codebases, Claude Code, tasks, docs, time, links). */
   nodes: Record<string, { x: number; y: number }>;
   items: BoardItem[];

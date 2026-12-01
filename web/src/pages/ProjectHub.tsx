@@ -12,6 +12,7 @@ import { Kanban } from '../components/Kanban';
 import { Dialog, Empty, Field, Segmented, Sheet } from '../components/ui';
 import { ColorPicker, PathInput, SpaceChips } from '../components/Dialogs';
 import { ProjectDocs } from './ProjectDocs';
+import { MAIN_SCREEN } from '../../../src/core/board';
 
 type Tab = 'canvas' | 'board' | 'docs' | 'settings';
 
@@ -52,7 +53,14 @@ export function ProjectHub({ id }: { id: string }) {
         ))}
       </div>
       <div className="hub-body">
-        {tab === 'canvas' && <ProjectCanvas project={project} onTab={setTab} />}
+        {tab === 'canvas' && (
+          <ProjectCanvas
+            project={project}
+            onTab={setTab}
+            screen={query.get('screen') || MAIN_SCREEN}
+            onScreen={(sc) => navigate(`/projects/${project.id}${sc === MAIN_SCREEN ? '' : `?screen=${encodeURIComponent(sc)}`}`)}
+          />
+        )}
         {tab === 'board' && (
           <div className="hub-page">
             <div className="page-head compact">
@@ -74,7 +82,7 @@ export function ProjectHub({ id }: { id: string }) {
 // ---------------------------------------------------------------------------
 // Canvas
 
-function ProjectCanvas({ project, onTab }: { project: Project; onTab: (t: Tab) => void }) {
+function ProjectCanvas({ project, onTab, screen, onScreen }: { project: Project; onTab: (t: Tab) => void; screen: string; onScreen: (id: string) => void }) {
   const s = useStore();
   const [sessions, setSessions] = useState<ClaudeSession[]>([]);
   const [docs, setDocs] = useState<DocInfo[]>([]);
@@ -154,6 +162,8 @@ function ProjectCanvas({ project, onTab }: { project: Project; onTab: (t: Tab) =
       <Board
         project={project}
         systemNodes={nodes}
+        screen={screen}
+        onScreen={onScreen}
         head={
           <div className="canvas-head">
             <div>
