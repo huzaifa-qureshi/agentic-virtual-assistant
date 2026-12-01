@@ -225,6 +225,46 @@ input[type='date'], input[type='time'] { color-scheme: inherit; }
 .title-input { width: 100%; border: 0; background: transparent; outline: none; resize: none; overflow: hidden; font-family: var(--font-display); font-size: 25px; font-weight: 600; line-height: 1.2; padding: 0; }
 .sheet-body { padding: 18px; overflow: auto; display: flex; flex-direction: column; gap: 16px; flex: 1; }
 .input.desc { min-height: 120px; resize: none; overflow: hidden; }
+/* Desktop: overlays start under the top bar, so the window buttons stay on the bar instead of floating over a panel. */
+.shell.desktop .overlay { top: 50px; }
+
+/* ---------- task sheet ---------- */
+.ts-head { gap: 8px; padding: 12px 14px 16px 20px; }
+.ts-project { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; opacity: 0.9; }
+.ts-head .pchip-dot { background: currentColor; opacity: 0.8; }
+.ts-head .task-id { font-size: 11px; color: inherit; opacity: 0.6; }
+.ts-timer { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px; border-radius: 999px; font-size: 12px; font-weight: 600; color: inherit; border: 1px solid color-mix(in srgb, currentColor 30%, transparent); font-variant-numeric: tabular-nums; }
+.ts-timer:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.ts-timer.on { background: var(--pa, var(--primary)); color: var(--on-pa, var(--on-primary)); border-color: transparent; }
+.ts-head .title-input { font-size: 24px; }
+.ts-body { padding: 20px 22px 18px; gap: 20px; }
+.ts-label { font-size: 12px; font-weight: 600; color: var(--on-surface-variant); }
+.ts-props { display: grid; grid-template-columns: 92px 1fr; align-items: center; gap: 14px 12px; }
+.ts-props.compact { gap: 10px 12px; padding: 4px 0 2px 22px; }
+.ts-props.compact .select, .ts-props.compact > .input { height: 32px; max-width: 320px; }
+.status-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 3px; border-radius: 12px; background: var(--surface-container); border: 1px solid var(--line-soft); }
+.status-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 34px; border-radius: 9px; font-size: 13px; font-weight: 550; color: var(--on-surface-variant); }
+.status-tabs button:hover { background: var(--hover); color: var(--on-surface); }
+.status-tabs button.on { background: var(--surface-container-highest); color: var(--on-surface); box-shadow: 0 1px 2px rgb(0 0 0 / 0.25); }
+.status-tabs button.done.on { background: color-mix(in srgb, var(--primary) 22%, var(--surface-container-high)); }
+.status-tabs .status-dot { width: 11px; height: 11px; }
+.ts-due { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.due-badge { font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: var(--surface-container-high); color: var(--on-surface-variant); }
+.due-badge.soon { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.due-badge.late { color: var(--error); background: color-mix(in srgb, var(--error) 14%, transparent); }
+.due-badge.done { color: var(--primary); background: color-mix(in srgb, var(--primary) 14%, transparent); }
+.ts-desc { display: flex; flex-direction: column; gap: 8px; }
+.ts-section-head { display: flex; align-items: baseline; justify-content: space-between; }
+.ts-desc .input.desc { min-height: 260px; padding: 12px 14px; line-height: 1.6; font-size: 14px; background: var(--surface-container-lowest); }
+[data-theme='light'] .ts-desc .input.desc { background: var(--surface); }
+.ts-details { border-top: 1px solid var(--line-soft); padding-top: 10px; display: flex; flex-direction: column; gap: 10px; }
+.ts-details-toggle { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 6px; margin: 0 -6px; border-radius: 8px; text-align: left; }
+.ts-details-toggle:hover { background: var(--hover); }
+.ts-chev { color: var(--on-surface-variant); transition: transform 0.15s; flex: none; }
+.ts-details.open .ts-chev { transform: rotate(90deg); }
+.ts-summary { display: flex; flex-wrap: wrap; gap: 5px; margin-left: 4px; }
+.ts-mins { width: 76px; height: 28px; padding: 0 8px; }
+.ts-meta { flex-direction: row; flex-wrap: wrap; gap: 4px 14px; margin-top: auto; padding-top: 4px; }
 .meta { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--on-surface-variant); }
 .meta span { display: inline-flex; gap: 5px; align-items: center; }
 
