@@ -3,6 +3,9 @@
 A local-first personal assistant, second brain and work dashboard. One app, three ways in:
 
 - **Windows desktop app**: double-click `Personal VA.exe`. It runs the local runtime itself and sits in the tray.
+  Right-click the tray icon to start, pause, stop or switch the timer (the icon gets a green dot while it runs, amber when
+  paused), or to open the **mini timer**: a small always-on-top window you can drag anywhere, also opened from the pop-out
+  button on the Timer page.
 - **Chrome PWA**: while the runtime runs, open <http://localhost:4777> and install it from the address bar.
 - **Coding agents**: Claude Code and Codex talk to the same data through the bundled MCP server.
 

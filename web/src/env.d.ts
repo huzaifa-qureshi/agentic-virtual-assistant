@@ -1,9 +1,26 @@
 /// <reference types="vite/client" />
 
+interface MiniTimerState {
+  /** The mini timer window is on screen. */
+  open: boolean;
+  /** It stays above other windows. */
+  pinned: boolean;
+}
+
 interface VaDesktopBridge {
   isDesktop: true;
   pickFolder?: (title?: string, startPath?: string) => Promise<string | null>;
   setTitleBarColors?: (bg: string, fg: string) => void;
+  /** Shows and focuses the main window. */
+  openApp?: () => void;
+  /** The pop-out mini timer window. */
+  miniTimer?: {
+    state: () => Promise<MiniTimerState>;
+    toggle: () => void;
+    hide: () => void;
+    setPinned: (on: boolean) => Promise<MiniTimerState>;
+    onChange: (cb: (s: MiniTimerState) => void) => () => void;
+  };
   updates?: {
     state: () => Promise<import('./updates').UpdateState>;
     check: () => void;

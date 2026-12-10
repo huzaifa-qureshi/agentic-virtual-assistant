@@ -3,11 +3,13 @@
 const { app, BrowserWindow, Tray, Menu, Notification, dialog, ipcMain, nativeImage, shell } = require('electron');
 const http = require('node:http');
 const path = require('node:path');
+const { createTimerControls } = require('./timer.cjs');
 
 const PORT = Number(process.env.VA_PORT) || 4777;
 const ROOT = path.join(__dirname, '..');
 let win = null;
 let tray = null;
+let timer = null; // tray + mini timer controls
 let quitting = false;
 let runtimeUrl = `http://localhost:${PORT}`;
 
@@ -160,20 +162,32 @@ function trayTemplate() {
   return items;
 }
 
+// Windows builds the menu fresh on each right-click, so the timer line shows the current time.
+const freshMenu = process.platform === 'win32';
+
 function refreshTray() {
-  if (tray) tray.setContextMenu(buildTrayMenu());
+  if (!tray) return;
+  tray.setImage(timer.trayImage());
+  tray.setToolTip(timer.trayTooltip());
+  if (!freshMenu) tray.setContextMenu(buildTrayMenu());
 }
 
 function createTray() {
-  tray = new Tray(icon(16));
-  tray.setToolTip('Personal VA');
-  tray.setContextMenu(buildTrayMenu());
+  tray = new Tray(timer.trayImage());
+  tray.setToolTip(timer.trayTooltip());
+  if (freshMenu) tray.on('right-click', () => tray.popUpContextMenu(buildTrayMenu()));
+  else tray.setContextMenu(buildTrayMenu());
   tray.on('click', showWindow);
+  // Keep the hover text's elapsed time current.
+  setInterval(() => tray.setToolTip(timer.trayTooltip()), 15_000);
 }
 
 function buildTrayMenu() {
   return Menu.buildFromTemplate([
       ...trayTemplate(),
+      ...timer.menuItems(),
+      { label: 'Mini timer', type: 'checkbox', checked: timer.miniState().open, click: () => timer.toggleMini() },
+      { type: 'separator' },
       { label: 'Open Personal VA', click: showWindow },
       { label: 'Open in browser', click: () => shell.openExternal(runtimeUrl) },
       { type: 'separator' },
@@ -210,13 +224,28 @@ async function boot() {
   ipcMain.on('va:update-check', () => checkForUpdates());
   ipcMain.on('va:update-install', () => installUpdate());
   ipcMain.on('va:update-download-page', () => shell.openExternal(RELEASES_URL));
-  ipcMain.on('va:titlebar', (_e, bg, fg) => {
+  ipcMain.on('va:titlebar', (e, bg, fg) => {
     try {
-      if (win && /^#[0-9a-f]{6}$/i.test(bg) && /^#[0-9a-f]{6}$/i.test(fg)) win.setTitleBarOverlay({ color: bg, symbolColor: fg });
+      // Only the main window has a title bar overlay.
+      if (win && e.sender === win.webContents && /^#[0-9a-f]{6}$/i.test(bg) && /^#[0-9a-f]{6}$/i.test(fg)) win.setTitleBarOverlay({ color: bg, symbolColor: fg });
     } catch {}
   });
+  ipcMain.handle('va:mini-state', () => timer.miniState());
+  ipcMain.on('va:mini-toggle', () => timer.toggleMini());
+  ipcMain.on('va:mini-hide', () => timer.hideMini());
+  ipcMain.handle('va:mini-pin', (_e, on) => timer.setPinned(!!on));
+  ipcMain.on('va:open-main', () => showWindow());
   await startRuntime();
+  timer = createTimerControls({
+    runtimeUrl: () => runtimeUrl,
+    baseIcon: icon(),
+    preload: path.join(__dirname, 'preload.cjs'),
+    isQuitting: () => quitting,
+    showMain: showWindow,
+    onChange: refreshTray,
+  });
   createTray();
+  timer.start();
   setupUpdates();
   if (!process.argv.includes('--hidden')) showWindow();
 }

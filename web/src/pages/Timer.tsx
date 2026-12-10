@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, Pause, Play, Plus, Square, Trash2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, Pause, PictureInPicture2, Play, Plus, Square, Trash2 } from 'lucide-react';
 import { api, type TimeEntry } from '../api';
 import { useStore, useTick } from '../store';
+import { useMiniTimer } from '../miniTimer';
 import { useLocation } from '../router';
 import { projectTone, projectVars } from '../theme';
 import { addDays, cx, entryMs, formatClock, formatDuration, fromDateKey, timerElapsed, toDateKey, weekdayShort } from '../util';
@@ -13,6 +14,7 @@ function TimerCard() {
   const { query } = useLocation();
   const t = s.timer;
   useTick(!!t?.running);
+  const mini = useMiniTimer();
   const firstActive = s.projects.find((p) => p.status === 'active');
   const focus = query.get('project');
   const [projectId, setProjectId] = useState(focus || firstActive?.id || '');
@@ -37,6 +39,11 @@ function TimerCard() {
       <div className="timer-card-head">
         <span className="pixel-label">{t ? (t.running ? 'Tracking' : 'Paused') : 'Ready'}</span>
         {t && <span className="small">{shownProject?.name}{runningTask ? ` · ${runningTask.title}` : ''}</span>}
+        {mini.available && (
+          <button className={cx('icon-btn timer-popout', mini.open && 'on')} onClick={mini.toggle} title={mini.open ? 'Hide the mini timer' : 'Pop out a mini timer'}>
+            <PictureInPicture2 size={16} />
+          </button>
+        )}
       </div>
       <div className="clock mono">{formatClock(timerElapsed(t))}</div>
       {t ? (
