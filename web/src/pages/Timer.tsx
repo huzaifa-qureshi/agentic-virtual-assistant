@@ -85,7 +85,8 @@ export function Timer() {
   const [weekStart, setWeekStart] = useState(startOfWeek(s.today));
   const [entries, setEntries] = useState<TimeEntry[]>([]);
   const [hover, setHover] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
+  // The day the Add entry dialog opens on (false = closed).
+  const [adding, setAdding] = useState<string | false>(false);
   const days = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
   const weekEnd = days[6];
 
@@ -176,7 +177,7 @@ export function Timer() {
                 </button>
               )}
             </div>
-            <button className="btn tonal small" onClick={() => setAdding(true)}>
+            <button className="btn tonal small" onClick={() => setAdding(s.today)}>
               <Plus size={14} /> Add entry
             </button>
           </div>
@@ -194,7 +195,15 @@ export function Timer() {
                 const pm = byDay.get(d);
                 const total = dayTotal(d);
                 return (
-                  <div key={d} className={cx('bar-col', hover === d && 'hover', d === s.today && 'today')} onMouseEnter={() => setHover(d)} onMouseLeave={() => setHover(null)}>
+                  <div
+                    key={d}
+                    className={cx('bar-col', hover === d && 'hover', d === s.today && 'today')}
+                    onMouseEnter={() => setHover(d)}
+                    onMouseLeave={() => setHover(null)}
+                    onClick={() => setAdding(d)}
+                    role="button"
+                    title={`Add time on ${weekdayShort(d)} ${fromDateKey(d).getDate()}`}
+                  >
                     <div className="bar-area">
                       <div className="bar" style={{ height: `${(total / maxDay) * 100}%` }}>
                         {projectOrder
@@ -244,7 +253,7 @@ export function Timer() {
 
         <Report color={color} />
       </div>
-      {adding && <AddEntry onClose={() => setAdding(false)} />}
+      {adding && <AddEntry day={adding} onClose={() => setAdding(false)} />}
     </div>
   );
 }
@@ -517,12 +526,12 @@ function Report({ color }: { color: (pid: string) => string }) {
   );
 }
 
-function AddEntry({ onClose }: { onClose: () => void }) {
+function AddEntry({ day, onClose }: { day: string; onClose: () => void }) {
   const s = useStore();
   const focus = useLocation().query.get('project');
   const [projectId, setProjectId] = useState((focus && s.project(focus) ? focus : '') || s.projects.find((p) => p.status === 'active')?.id || '');
   const [taskId, setTaskId] = useState('');
-  const [date, setDate] = useState(s.today);
+  const [date, setDate] = useState(day);
   const [mode, setMode] = useState<'range' | 'hours'>(() => (localStorage.getItem(ENTRY_MODE_KEY) === 'hours' ? 'hours' : 'range'));
   const [from, setFrom] = useState('09:00');
   const [to, setTo] = useState('10:00');
