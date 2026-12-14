@@ -19,7 +19,7 @@ interface Item {
   run?: () => void;
 }
 
-/** Parse quick-add syntax: "Fix login @microtech !high ^wed due:fri #auth". */
+/** Parse quick-add syntax: "Fix login @northwind !high ^wed due:fri #auth". */
 export function parseQuickAdd(text: string, projects: Project[]) {
   let title = text;
   let project: Project | undefined;
@@ -219,7 +219,7 @@ export function CommandBox({ autoFocus, onDone, contextProjectId, placeholder }:
         <input
           ref={inputRef}
           value={q}
-          placeholder={subTitle ? `${subTitle}` : (placeholder ?? 'Search, jump, or add a task: "Ship invoices @microtech ^wed !high"')}
+          placeholder={subTitle ? `${subTitle}` : (placeholder ?? 'Search, jump, or add a task: "Ship invoices @northwind ^wed !high"')}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'ArrowDown') {

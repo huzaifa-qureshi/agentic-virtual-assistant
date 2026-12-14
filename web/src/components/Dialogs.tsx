@@ -141,14 +141,14 @@ export function NewProjectDialog() {
         }}
       >
         <Field label="Name">
-          <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Microtech" />
+          <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Northwind" />
         </Field>
         <Field label="One-line summary">
           <input
             className="input"
             value={summary}
             onChange={(e) => setSummary(e.target.value)}
-            placeholder="Logistics platform for China → Karachi shipments"
+            placeholder="Online store: orders, payments and delivery"
           />
         </Field>
         <Field label="Codebase folders">
