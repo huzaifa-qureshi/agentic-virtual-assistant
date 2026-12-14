@@ -46,12 +46,18 @@ export function screenItems(board: Pick<Board, 'items' | 'screens'>, screenId: s
   return board.items.filter((i) => itemScreen(i, board.screens) === screenId);
 }
 
+/** Board files live in the board's assets folder; no climbing out of it. */
+export function isSafeBoardFile(file: unknown): file is string {
+  return typeof file === 'string' && /^assets\/[^/\\]+$/.test(file) && !file.includes('..');
+}
+
 export function normalizeBoard(raw: any, fallbackNodes: Board['nodes'] = {}): Board {
   if (!raw || typeof raw !== 'object') return emptyBoard(fallbackNodes);
   const screens = normalizeScreens(raw.screens);
   const items: BoardItem[] = Array.isArray(raw.items)
     ? raw.items
-        .filter((x: any) => x && typeof x.id === 'string' && typeof x.type === 'string')
+        // An item pointing at a file outside the board folder (hand-edited or shared board.json) is dropped.
+        .filter((x: any) => x && typeof x.id === 'string' && typeof x.type === 'string' && (x.file === undefined || isSafeBoardFile(x.file)))
         .map((x: any) => ({
           ...x,
           x: num(x.x),

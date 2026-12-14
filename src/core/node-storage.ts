@@ -30,8 +30,12 @@ export class NodeStorage implements Storage {
     this.label = path.resolve(root);
   }
 
+  /** Absolute path of a workspace-relative path. Anything that would land outside the workspace is refused. */
   private abs(p: string) {
-    return path.join(this.label, ...p.split('/').filter(Boolean));
+    const full = path.resolve(this.label, ...p.split('/').filter(Boolean));
+    const rel = path.relative(this.label, full);
+    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw new Error('That path is outside the workspace.');
+    return full;
   }
 
   async readText(p: string): Promise<string> {

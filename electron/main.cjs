@@ -22,7 +22,7 @@ if (!app.requestSingleInstanceLock()) {
 
 function ping(url) {
   return new Promise((resolve) => {
-    const req = http.get(`${url}/api/state`, (res) => {
+    const req = http.get(`${url}/api/state`, { headers: { 'x-va-client': '1' } }, (res) => {
       res.resume();
       resolve(res.statusCode === 200);
     });
@@ -79,8 +79,16 @@ function createWindow() {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
+  // Compare origins, not prefixes: "http://localhost:4777@evil.example/" starts with the runtime URL.
+  const sameApp = (url) => {
+    try {
+      return new URL(url).origin === new URL(runtimeUrl).origin;
+    } catch {
+      return false;
+    }
+  };
   win.webContents.on('will-navigate', (e, url) => {
-    if (!url.startsWith(runtimeUrl)) {
+    if (!sameApp(url)) {
       e.preventDefault();
       if (/^https?:\/\//i.test(url)) shell.openExternal(url);
     }

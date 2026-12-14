@@ -76,16 +76,25 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   app.disable('x-powered-by');
   app.use(express.json({ limit: '5mb' }));
 
-  // Only this machine may talk to the runtime; block DNS rebinding and cross-site requests.
+  // Only this machine's own pages may use the runtime: block DNS rebinding, other sites' requests, and framing.
   const allowedHosts = new Set([`localhost:${port}`, `127.0.0.1:${port}`, `[::1]:${port}`]);
   const allowedOrigins = new Set([...allowedHosts].map((h) => `http://${h}`).concat(['http://localhost:5177', 'http://127.0.0.1:5177']));
+  // The only API requests a page can't add a header to: the live-update stream and board files in <img>/<video>.
+  const headerless = /^\/api\/(events|projects\/[^/]+\/board\/assets\/[^/]+)$/i;
   app.use((req, res, next) => {
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
     if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(String(req.headers.host ?? ''))) return res.status(403).send('Forbidden host');
+    // Express matches routes regardless of case, so this check must too.
+    const isApi = /^\/api(\/|$)/i.test(req.path);
+    // Fetch Metadata: browsers label who started a request, even an <img> or a form that sends no Origin.
+    // Only our own pages ("same-origin") and direct visits ("none") may use the API.
+    const site = req.headers['sec-fetch-site'];
+    if (isApi && site && site !== 'same-origin' && site !== 'none') return res.status(403).json({ error: 'Requests from other sites are not allowed.' });
     const origin = req.headers.origin;
     if (origin && !allowedOrigins.has(origin)) return res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    if (req.method !== 'GET' && req.method !== 'HEAD' && req.path.startsWith('/api/') && req.headers['x-va-client'] !== '1') {
-      return res.status(403).json({ error: 'Missing client header.' });
-    }
+    const headerlessOk = (req.method === 'GET' || req.method === 'HEAD') && headerless.test(req.path);
+    if (isApi && req.headers['x-va-client'] !== '1' && !headerlessOk) return res.status(403).json({ error: 'Missing client header.' });
     next();
   });
 
@@ -132,14 +141,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   api.post('/system/open', async (req, res) => {
     const { kind, target, sessionId, mode } = req.body ?? {};
     const t = String(target ?? '');
+    let message: string | undefined;
     if (kind === 'vscode') await openInVsCode(t);
-    else if (kind === 'folder') await openFolder(t);
+    else if (kind === 'folder') message = await openFolder(t);
     else if (kind === 'url') await openUrl(t);
     else if (kind === 'terminal') await openTerminal(t);
     else if (kind === 'claude') await openTerminal(t, { mode: mode === 'resume' ? 'resume' : mode === 'continue' ? 'continue' : 'new', sessionId });
-    else if (kind === 'workspace') await openFolder(need().root);
+    else if (kind === 'workspace') message = await openFolder(need().root);
     else throw httpError(400, 'Unknown open kind.');
-    res.json({ ok: true });
+    res.json({ ok: true, ...(message ? { message } : {}) });
   });
 
   api.get('/system/path-exists', async (req, res) => {
@@ -197,7 +207,16 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     const abs = path.join(w.root, ...w.boardFilePath(p.id, `assets/${req.params.name}`).split('/'));
     // sendFile handles ranges, so videos can seek.
     // dotfiles: the workspace itself may sit under a dot-folder; the file name was already checked by boardFilePath.
-    res.sendFile(abs, { dotfiles: 'allow', headers: { 'Cache-Control': 'private, max-age=31536000, immutable' } }, (err) => {
+    // Board files can come from anywhere (a shared folder, an agent), so none may run script on this origin:
+    // a sandboxed, script-free CSP, no MIME sniffing, and anything but images and video downloads instead of opening.
+    const media = /\.(png|jpe?g|gif|webp|avif|bmp|mp4|webm|mov|m4v|ogg)$/i.test(abs);
+    const headers: Record<string, string> = {
+      'Cache-Control': 'private, max-age=31536000, immutable',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "sandbox; default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+      ...(media ? {} : { 'Content-Disposition': 'attachment' }),
+    };
+    res.sendFile(abs, { dotfiles: 'allow', headers }, (err) => {
       if (err && !res.headersSent) res.status(404).json({ error: 'File not found.' });
     });
   });

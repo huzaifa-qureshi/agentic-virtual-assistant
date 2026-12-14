@@ -18,7 +18,8 @@ export async function gitInfo(dir: string): Promise<GitInfo | null> {
     return null; // not a git repository (or a worktree we don't need to follow)
   }
   const last = await new Promise<string | null>((resolve) =>
-    execFile('git', ['-C', dir, 'log', '-1', '--format=%s%x09%cr'], { windowsHide: true, timeout: 3000 }, (err, out) => resolve(err ? null : out.trim())),
+    // A repo's own config could name programs for git to run (signature checks, fsmonitor); switch those off.
+    execFile('git', ['-c', 'log.showSignature=false', '-c', 'core.fsmonitor=false', '--no-pager', '-C', dir, 'log', '-1', '--format=%s%x09%cr'], { windowsHide: true, timeout: 3000 }, (err, out) => resolve(err ? null : out.trim())),
   );
   const [commit, when] = last ? last.split('\t') : [null, null];
   return { branch, commit: commit || null, when: when || null };

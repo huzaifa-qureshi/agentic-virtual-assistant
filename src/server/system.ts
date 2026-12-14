@@ -5,9 +5,9 @@ import path from 'node:path';
 
 const isWin = process.platform === 'win32';
 
-function launch(cmd: string, args: string[], opts: { cwd?: string } = {}): Promise<void> {
+function launch(cmd: string, args: string[], opts: { cwd?: string; verbatim?: boolean } = {}): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { cwd: opts.cwd, detached: true, stdio: 'ignore', windowsHide: false });
+    const child = spawn(cmd, args, { cwd: opts.cwd, detached: true, stdio: 'ignore', windowsHide: false, windowsVerbatimArguments: opts.verbatim });
     child.once('error', reject);
     child.once('spawn', () => {
       child.unref();
@@ -44,10 +44,25 @@ export async function openInVsCode(target: string) {
   return launch('code', [target]);
 }
 
-export async function openFolder(target: string) {
+/**
+ * Files that are safe to hand to their default app: documents and media, nothing that runs code. Board files and
+ * project links can come from a shared folder, and "opening" a .exe, .bat, .lnk or .hta would run it.
+ */
+const SAFE_TO_OPEN = /\.(pdf|png|jpe?g|gif|webp|avif|bmp|ico|heic|mp4|webm|mov|m4v|mkv|avi|mp3|wav|ogg|m4a|flac|txt|md|markdown|csv|tsv|json|ya?ml|log|rtf|docx|xlsx|pptx|odt|ods|odp|zip|psd|fig|sketch)$/i;
+
+/** Open a folder, or a document with its default app. Any other file is only shown, selected, in its folder. */
+export async function openFolder(target: string): Promise<string | undefined> {
   assertExists(target);
-  if (isWin) return launch('explorer.exe', [target]);
-  return launch(process.platform === 'darwin' ? 'open' : 'xdg-open', [target]);
+  if (fs.statSync(target).isDirectory() || SAFE_TO_OPEN.test(target)) {
+    if (isWin) await launch('explorer.exe', [target]);
+    else await launch(process.platform === 'darwin' ? 'open' : 'xdg-open', [target]);
+    return undefined;
+  }
+  // Windows paths can't contain quotes, so this argument can't be broken out of.
+  if (isWin) await launch('explorer.exe', [`/select,"${target}"`], { verbatim: true });
+  else if (process.platform === 'darwin') await launch('open', ['-R', target]);
+  else await launch('xdg-open', [path.dirname(target)]);
+  return `Showing ${path.basename(target)} in its folder: this kind of file isn't opened directly.`;
 }
 
 export async function openUrl(url: string) {
@@ -75,9 +90,11 @@ export async function openTerminal(cwd: string, claude?: { sessionId?: string | 
   }
   if (isWin) {
     if (hasWindowsTerminal()) {
-      const args = ['-d', cwd];
+      // wt treats ";" in its arguments as "start another command", so the folder goes in as the working
+      // directory ("-d .") rather than on the command line.
+      const args = ['-d', '.'];
       if (claudeArgs.length) args.push('cmd', '/k', ...claudeArgs);
-      return launch('wt.exe', args);
+      return launch('wt.exe', args, { cwd });
     }
     return launch('cmd.exe', ['/c', 'start', '', 'cmd', '/k', ...claudeArgs], { cwd });
   }

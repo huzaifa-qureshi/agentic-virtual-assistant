@@ -400,7 +400,7 @@ export function Board({
 
   const openItem = async (it: BoardItem) => {
     if (it.type === 'image' || it.type === 'video') return setLightbox(it);
-    if (it.type === 'link' && it.url) return void window.open(it.url, '_blank', 'noopener');
+    if (it.type === 'link' && it.url) return void (/^https?:\/\//i.test(it.url) && window.open(it.url, '_blank', 'noopener'));
     if (it.type === 'note' || it.type === 'section') return setEditing(it.id);
     if (it.type === 'swatch') {
       setColorFor(it.id);

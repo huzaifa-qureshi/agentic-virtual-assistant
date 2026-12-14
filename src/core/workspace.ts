@@ -22,7 +22,7 @@ import {
 } from './types';
 import { parseMd, shortId, slugify, stringifyMd } from './fsutil';
 import { baseName, joinPath, NotFoundError, type Storage } from './storage';
-import { ASSETS_DIR, BOARD_DIR, BOARD_FILE, BOARD_MD, boardMarkdown, emptyBoard, itemScreen, MAIN_SCREEN, MAX_ASSET_BYTES, normalizeBoard, normalizeScreens, safeAssetName } from './board';
+import { ASSETS_DIR, BOARD_DIR, BOARD_FILE, BOARD_MD, boardMarkdown, emptyBoard, isSafeBoardFile, itemScreen, MAIN_SCREEN, MAX_ASSET_BYTES, normalizeBoard, normalizeScreens, safeAssetName } from './board';
 import { isDateKey, nowIso, resolveDate, toDateKey } from './dates';
 import { buildDailyPlan } from './daily';
 import { AGENTS_MD, README_MD } from './templates';
@@ -44,6 +44,14 @@ export interface TaskFilter {
   plannedDate?: string;
   includeDone?: boolean;
   search?: string;
+}
+
+/** Task ids are a project key and a number, e.g. NOR-12. */
+const TASK_ID = /^[A-Za-z0-9]+-\d+$/;
+
+/** A single folder name: no separators, no "..", nothing hidden. Project folders are looked up by name. */
+function isSafeFolderName(name: string): boolean {
+  return !!name && !name.startsWith('.') && !/[\\/:*?"<>|\x00-\x1f]/.test(name);
 }
 
 const DEFAULT_SETTINGS: WorkspaceSettings = { themeMode: 'dark', accent: '#7C8CF8' };
@@ -158,6 +166,7 @@ export class Workspace {
   }
 
   private async readProject(id: string): Promise<Project | null> {
+    if (!isSafeFolderName(id)) return null; // a name like "../x" must never become a path
     const file = this.projectFile(id);
     try {
       return await this.readCached(file, (text) => normalizeProject(id, parseMd(text)));
@@ -407,7 +416,7 @@ export class Workspace {
     return joinPath(this.projectDir(projectId), BOARD_DIR, file);
   }
 
-  /** Path of a board file relative to the workspace root, e.g. projects/microtech/board/assets/shot.png. */
+  /** Path of a board file relative to the workspace root, e.g. projects/northwind/board/assets/shot.png. */
   boardFilePath(projectId: string, file: string) {
     if (!isSafeBoardFile(file)) throw new Error('Invalid board file.');
     return this.boardPath(projectId, file);
@@ -581,6 +590,7 @@ export class Workspace {
   }
 
   private async locateTask(id: string): Promise<{ file: string; projectId: string } | null> {
+    if (!TASK_ID.test(id.trim())) return null; // task ids are KEY-N; anything else is not a file name we made
     const fileName = `${id.trim().toUpperCase()}.md`;
     for (const ent of await this.fs.list(this.projectsDir)) {
       if (ent.kind !== 'dir') continue;
@@ -863,7 +873,8 @@ function normalizeProject(id: string, doc: { data: any; body: string }): Project
   const d = doc.data ?? {};
   return {
     id,
-    key: typeof d.key === 'string' && d.key ? d.key.toUpperCase() : makeKey(d.name ?? id),
+    // The key becomes part of task file names, so only letters and digits survive, even from a hand-edited file.
+    key: (typeof d.key === 'string' && d.key.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6)) || makeKey(d.name ?? id),
     name: typeof d.name === 'string' && d.name ? d.name : id,
     summary: typeof d.summary === 'string' ? d.summary : '',
     notes: doc.body ?? '',
@@ -902,11 +913,6 @@ function normalizeTask(id: string, projectId: string, doc: { data: any; body: st
     updatedAt: str(d.updatedAt) ?? str(d.createdAt) ?? new Date(0).toISOString(),
     completedAt: str(d.completedAt) ?? null,
   };
-}
-
-/** Board files live under the board folder; no climbing out of it. */
-function isSafeBoardFile(file: string) {
-  return typeof file === 'string' && /^assets\/[^/\\]+$/.test(file) && !file.includes('..');
 }
 
 function normalizeCodebases(list: Array<string | Partial<Codebase>>): Codebase[] {
