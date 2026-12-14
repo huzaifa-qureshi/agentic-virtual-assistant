@@ -1,99 +1,168 @@
 # Personal VA
 
-A local-first personal assistant, second brain and work dashboard. One app, three ways in:
+A local-first work dashboard: projects, a Kanban board, a daily plan, a time tracker and project docs, all stored as
+plain files in a folder you choose. Coding agents (Claude Code, Codex) can read and update the same data through a
+built-in MCP server.
 
-- **Windows desktop app**: double-click `Personal VA.exe`. It runs the local runtime itself and sits in the tray.
-  Right-click the tray icon to start, pause, stop or switch the timer (the icon gets a green dot while it runs, amber when
-  paused), or to open the **mini timer**: a small always-on-top window you can drag anywhere, also opened from the pop-out
-  button on the Timer page.
-- **Chrome PWA**: while the runtime runs, open <http://localhost:4777> and install it from the address bar.
-- **Coding agents**: Claude Code and Codex talk to the same data through the bundled MCP server.
+No account, no cloud database, no telemetry.
 
-- **Web app (hosted, e.g. Vercel)**: in Chrome or Edge on a computer, the page asks for a folder and edits it directly through
-  the File System Access API. Nothing to install. Firefox, Safari and phones see an "Open in Chrome or Edge" page.
+![Personal VA: the Projects screen](docs/screenshot.jpg)
 
-All of them read and write the same workspace folder. There is no cloud database.
+## What it does
 
-| | Web app (hosted) | Desktop app / local runtime |
-|---|---|---|
-| Projects, Kanban, Today, Timer, docs | ✅ | ✅ |
-| Live updates when an agent or editor changes a file | ✅ (Chrome's folder watcher, polling fallback) | ✅ |
-| Open in VS Code | ✅ (`vscode://` link) | ✅ |
-| Open Explorer / terminal / resume Claude Code | Copies the path or command | ✅ one click |
-| Recent Claude Code sessions | — | ✅ |
-| MCP for Claude Code / Codex | Through the desktop app's MCP server, on the same folder | ✅ bundled |
-| Browsers | Chrome, Edge (desktop) | Any |
+- **Today**: what's planned for today, what's overdue, what's due soon. A planned day and a hard deadline are separate fields.
+- **Projects**: each project gets a Kanban board, task list, docs, links to its code folders, and recent Claude Code sessions.
+- **Project canvas**: an infinite board for notes, links, images, videos and files, split into screens.
+- **Timer and timesheet**: start, pause and switch the timer from the app, the tray or a small always-on-top mini timer. Add hours to any day, including overnight shifts.
+- **Command box** (`Ctrl K`): search, jump anywhere, or add a task in one line (see [Quick-add](#quick-add)).
+- **Coding agents**: Claude Code and Codex create tasks, log time and write docs in the same workspace through MCP.
 
-The page picks its mode by itself: served by the local runtime (`localhost`) it uses the runtime; hosted anywhere else
-it uses the browser. Add `?mode=browser` to try browser mode locally.
+## Get started
 
-## Architecture
+There are three ways to use it. They all read and write the same kind of workspace folder.
 
-```
-src/core/      workspace store: plain files, a cross-process lock, task ids, daily plan logic.
-               Talks to files through a Storage interface: Node (node-storage.ts) or the browser (web/src/browser)
-src/server/    the local runtime: HTTP API + live updates (SSE) + serves the UI, opens VS Code/folders/terminals
-src/mcp/       stdio MCP server for Claude Code / Codex (uses src/core directly, so it works with the app closed)
-web/           React UI (Vite): Railway-style layout, Material 3 color, pixel-art backdrop
-electron/      desktop shell: starts the runtime in-process, tray, native folder picker
-```
+| | Desktop app (recommended) | Web app | From source |
+|---|---|---|---|
+| For | Windows 10 and 11 | Trying it out, or no install rights | Developers |
+| Install | Download the installer | Nothing; open the site in Chrome or Edge | `npm install` |
+| MCP for Claude Code and Codex | ✅ one click in Settings | ❌ (use the desktop app's) | ✅ |
+| Tray timer, mini timer, start with Windows | ✅ | ❌ | ✅ (`npm run desktop`) |
+| Open VS Code, Explorer, a terminal or Claude Code in one click | ✅ | Copies the path or command | ✅ |
+| Updates | Automatic | Reload the page | `git pull` |
 
-- **Source of truth** is the workspace folder you pick on first launch: `projects/<id>/project.md`,
-  `projects/<id>/tasks/<KEY-N>.md`, `projects/<id>/docs/*.md`, `time/YYYY-MM.jsonl`, `time/active.json`.
-  See the `README.md` and `AGENTS.md` written into the workspace.
-- **No duplicates, no clobbering**: every write takes a lock in `.va/lock` and is atomic (temp file + rename).
-  Task ids (`MIC-12`) are allocated under the lock; `create_task` returns the existing open task when the
-  title matches. One file per task means agents editing different tasks never conflict.
-- **Instant updates**: the runtime watches the folder and pushes changes to every open window, whoever made
-  them (the UI, an MCP agent, or a hand edit).
-- **Planned date vs deadline** are separate fields everywhere. "Do X on Wednesday" sets `plannedDate` only.
-- **Browser limits**: the browser never touches the disk or launches programs. The runtime does that
-  (folder picker, VS Code, Explorer, Windows Terminal + Claude Code), and only accepts requests from
-  `localhost` pages with the app's client header.
+### Desktop app (Windows)
 
-## Develop
+1. Download `PersonalVA-Setup-<version>.exe` from the [latest release](https://github.com/huzaifa-qureshi/agentic-virtual-assistant/releases/latest).
+2. Run it. The installer isn't code-signed yet, so Windows may show **"Windows protected your PC"**: click
+   **More info → Run anyway**. Your browser may also say the file "isn't commonly downloaded"; choose **Keep**.
+3. Choose a workspace folder: an empty folder for a fresh start, or an existing Personal VA workspace.
+
+The app sits in the tray when you close the window, so the timer keeps running. Right-click the tray icon to control the
+timer, open the mini timer, or turn on **Start with Windows**.
+
+**Updates** download in the background. The app checks shortly after it starts and then every 4 hours, and shows
+**Update ready · Restart** when one is ready. If you don't restart, it installs the next time you quit.
+
+**Portable version**: `PersonalVA-portable-<version>.exe` runs without installing, but it can't update itself. Download the
+new version from the releases page instead.
+
+**Checking a download** (optional): each release has a `SHA256SUMS.txt`. In PowerShell, run
+`Get-FileHash .\PersonalVA-Setup-<version>.exe` and compare the hash with the one in that file.
+
+### Web app (Chrome or Edge)
+
+Open <https://agentic-virtual-assistant.vercel.app> in Chrome or Edge on a computer, choose a folder, and allow access when
+the browser asks. The site only delivers the app's files: your workspace is read and written on your own disk through the
+browser's File System Access API, and it never leaves your machine. Firefox, Safari and phones don't support that API,
+so they see an "Open in Chrome or Edge" page.
+
+Want your own copy of the web app? Fork this repo and import it into [Vercel](https://vercel.com/new). `vercel.json` already
+has the settings. Any static host works too: `npm run build:web` and serve `dist/web` over **HTTPS**, because browsers
+only allow folder access on secure sites.
+
+### From source
+
+You need [Node.js](https://nodejs.org) 22.12 or newer.
 
 ```powershell
+git clone https://github.com/huzaifa-qureshi/agentic-virtual-assistant.git
+cd agentic-virtual-assistant
 npm install
-npm run build          # web UI + dist/server.cjs + dist/mcp.cjs
+npm run build
 npm start              # runtime + UI on http://localhost:4777
-npm run desktop        # same, inside the Electron shell
-npm run dist:win       # Windows installer + portable exe in release/
+npm run desktop        # or the same inside the desktop shell
 ```
 
-**Release a new desktop version** (installed apps update themselves):
-
-1. Bump `"version"` in `package.json` (e.g. `0.2.0` → `0.3.0`). Updates only go to higher versions.
-2. Create a GitHub token with **Contents: read and write** on this repo, and set it for the terminal session:
-   `$env:GH_TOKEN = "<token>"`
-3. `npm run release:win` builds the installer and portable exe and uploads them, with `latest.yml`, to a GitHub release
-   `v<version>`.
-
-Installed apps check GitHub Releases 15 seconds after starting and every 4 hours, download the update in the background,
-and show **Update ready · Restart** (top bar and tray). If you don't restart, it installs the next time the app quits.
-The portable exe doesn't update itself; it links to the latest release instead. The repo (or at least its releases)
-must be public for installed apps to download updates.
-
-**Deploy the web app** (Vercel): `vercel.json` builds only the UI (`npm run build:web` → `dist/web`) and serves it as a
-single-page app. Push to the connected repo and Vercel redeploys.
-
-For UI work with hot reload: `npm run dev:server` and `npm run dev:web` (http://localhost:5177).
+While the runtime is running you can also install <http://localhost:4777> as an app from Chrome's address bar.
 
 ## Connect Claude Code and Codex
 
-Open **Settings → Coding agents** in the app for commands with the right paths. For a source checkout:
+In the desktop app, open **Settings → Coding agents (MCP)** and click **Connect** next to Claude Code or Codex. If a CLI
+isn't on your PATH, the same page shows the exact command to copy, with the right paths for your install.
+
+For a source checkout:
 
 ```powershell
 claude mcp add --scope user personal-va -- node "<repo>\dist\mcp.cjs"
 codex mcp add personal-va -- node "<repo>\dist\mcp.cjs"
 ```
 
-Tools: `get_workspace_overview`, `find_project` (pass `cwd`), `list_projects`, `get_project`, `create_project`,
+The MCP server reads the workspace straight from disk, so agents work even when the app is closed. Tools:
+`get_workspace_overview`, `find_project` (pass `cwd`), `list_projects`, `get_project`, `create_project`,
 `update_project`, `list_tasks`, `get_task`, `create_task`, `update_task`, `complete_task`, `delete_task`,
-`get_daily_plan`, `list_docs`, `read_doc`, `write_doc`, `timer_status`, `start_timer`, `pause_timer`,
-`resume_timer`, `stop_timer`, `log_time`, `time_summary`.
+`get_daily_plan`, `list_docs`, `read_doc`, `write_doc`, `get_board`, `add_to_board`, `timer_status`, `start_timer`,
+`pause_timer`, `resume_timer`, `stop_timer`, `log_time`, `time_summary`.
 
-## Quick-add syntax
+Try asking your agent: *"add a task to fix the login redirect on Wednesday"* or *"how much time did I log this week?"*
 
-In the command box (Ctrl K or the home screen): `Ship invoices @microtech ^wed due:fri !high #billing`
-→ project, planned date, deadline, priority, tag.
+## Quick-add
+
+In the command box (`Ctrl K`, or on the home screen):
+
+```
+Ship invoices @northwind ^wed due:fri !high #billing
+```
+
+`@project` · `^planned day` · `due:deadline` · `!priority` · `#tag`. Days can be `today`, `tomorrow`, weekday names, or
+`YYYY-MM-DD`.
+
+## Your data
+
+Everything lives in the workspace folder you picked, as Markdown and JSON you can open in any editor:
+
+```
+.va/                     app metadata (settings, trash, the write lock)
+projects/<id>/
+  project.md             project details and notes
+  tasks/<KEY-N>.md       one file per task
+  docs/*.md              project docs
+  board/                 the project canvas and the files on it
+time/
+  YYYY-MM.jsonl          time entries
+  active.json            the running timer
+```
+
+Outside the workspace, the app keeps only `%APPDATA%\PersonalVA\config.json` (which folder is your workspace) and the
+desktop window's browser cache in `%APPDATA%\Personal VA`.
+
+Back the workspace up like any folder: put it in git, copy it to a drive, or keep it in a folder you already back up.
+Edits made by the app, by agents and by hand are all safe together: every write takes a lock and replaces files
+atomically, and open windows update straight away when a file changes.
+
+## Privacy
+
+Personal VA has no accounts, analytics or telemetry. Your workspace is only ever read and written on your own computer.
+
+These are the only times it goes online:
+
+- **Update checks** (desktop app): it asks GitHub Releases for a newer version.
+- **Link previews**: when you add a link to a project canvas, the app fetches that page to show its title and image.
+- **YouTube links** on a canvas load their thumbnail and player from YouTube (`youtube-nocookie.com`).
+- **The web app** is downloaded from its host (Vercel), which keeps normal web server logs like any website.
+
+## Uninstall
+
+Remove **Personal VA** from **Settings → Apps** in Windows. Your workspace folder is left alone; delete it yourself if you
+want your data gone. To remove the app's remembered settings and cache too, delete `%APPDATA%\PersonalVA` and
+`%APPDATA%\Personal VA`.
+
+## FAQ
+
+**Does it work on macOS or Linux?** The desktop build is Windows-only for now. The web app works in Chrome or Edge on
+any desktop OS, and the runtime runs from source on any OS with Node.js, but only Windows is tested.
+
+**Why the SmartScreen warning?** Windows warns about apps that aren't signed with a paid certificate and that few people
+have downloaded yet. The installer is built from this repo's source by GitHub Actions (see
+[`.github/workflows/release.yml`](.github/workflows/release.yml)), and you can check it against `SHA256SUMS.txt`.
+
+**Can two people share a workspace?** It's designed for one person on one machine. Several agents and windows on that
+machine can safely edit it at once.
+
+## Contributing
+
+Bug reports and ideas are welcome in [Issues](https://github.com/huzaifa-qureshi/agentic-virtual-assistant/issues).
+To work on the code, see [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, see [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE)

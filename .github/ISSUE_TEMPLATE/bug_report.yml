@@ -1,0 +1,56 @@
+name: Bug report
+description: Something doesn't work the way it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please don't paste your real tasks, projects or file paths: a short made-up example is enough.
+        Security problems go through the Security tab instead (see SECURITY.md), not a public issue.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open …
+        2. Click …
+        3. See …
+  - type: dropdown
+    id: mode
+    attributes:
+      label: How are you running Personal VA?
+      options:
+        - Desktop app (installer)
+        - Desktop app (portable exe)
+        - Web app in Chrome or Edge
+        - From source (npm start / npm run desktop)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Shown in Settings → About & updates.
+      placeholder: 0.4.0
+  - type: input
+    id: os
+    attributes:
+      label: Windows version
+      placeholder: Windows 11 24H2
+  - type: input
+    id: browser
+    attributes:
+      label: Browser (web app only)
+      placeholder: Chrome 143
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error messages or screenshots
+      description: Anything the app showed, or errors from the developer console (Ctrl+Shift+I).
