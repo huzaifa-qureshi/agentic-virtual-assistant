@@ -3,3 +3,11 @@ dist/
 release/
 *.log
 .sandbox/
+
+# local env and tooling
+.env
+.env.*
+.vercel/
+.DS_Store
+Thumbs.db
+*.tgz

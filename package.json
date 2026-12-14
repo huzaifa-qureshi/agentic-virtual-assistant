@@ -4,6 +4,31 @@
   "version": "0.3.2",
   "private": true,
   "description": "Local-first personal virtual assistant, second brain and work dashboard",
+  "keywords": [
+    "local-first",
+    "productivity",
+    "kanban",
+    "time-tracking",
+    "mcp",
+    "claude-code",
+    "electron"
+  ],
+  "license": "MIT",
+  "author": {
+    "name": "Huzaifa Qureshi",
+    "url": "https://github.com/huzaifa-qureshi"
+  },
+  "homepage": "https://github.com/huzaifa-qureshi/agentic-virtual-assistant#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/huzaifa-qureshi/agentic-virtual-assistant.git"
+  },
+  "bugs": {
+    "url": "https://github.com/huzaifa-qureshi/agentic-virtual-assistant/issues"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
   "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
@@ -18,9 +43,10 @@
     "desktop": "npm run build && electron .",
     "dist:win": "npm run build && electron-builder --win",
     "test:core": "tsx scripts/smoke.ts",
-    "test:mcp": "node scripts/mcp-smoke.mjs",
+    "test:mcp": "tsx scripts/mcp-smoke.mjs",
     "sandbox": "node scripts/sandbox.cjs",
-    "release:win": "npm run build && electron-builder --win --publish always"
+    "release:win": "npm run build && electron-builder --win --publish always",
+    "test": "npm run test:core && npm run test:mcp"
   },
   "devDependencies": {
     "@fontsource-variable/inter": "^5.3.0",
@@ -45,9 +71,8 @@
     "typescript": "^7.0.2",
     "vite": "^8.4.0",
     "yaml": "^2.9.1",
-    "zod": "^3.25.76"
+    "zod": "^4.6.7"
   },
-  "author": "Personal VA",
   "build": {
     "appId": "local.personalva.app",
     "productName": "Personal VA",
@@ -82,9 +107,7 @@
     "publish": [
       {
         "provider": "github",
-        "owner": "huzaifa-qureshi",
-        "repo": "agentic-virtual-assistant",
-        "releaseType": "release"
+        "releaseType": "draft"
       }
     ]
   },
