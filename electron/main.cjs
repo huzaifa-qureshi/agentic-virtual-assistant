@@ -104,7 +104,19 @@ function showWindow() {
 
 // ---------- updates (installed app only; new versions come from GitHub Releases) ----------
 
-const RELEASES_URL = 'https://github.com/huzaifa-qureshi/agentic-virtual-assistant/releases/latest';
+// The GitHub repo comes from package.json "repository", so a fork's build links to the fork's releases.
+function repoUrl() {
+  try {
+    const r = require('../package.json').repository;
+    const m = /github\.com[/:]([^/]+)\/([^/#]+?)(?:\.git)?(?:#.*)?$/.exec((typeof r === 'string' ? r : r && r.url) || '');
+    return m ? `https://github.com/${m[1]}/${m[2]}` : null;
+  } catch {
+    return null;
+  }
+}
+const REPO_URL = repoUrl();
+const RELEASES_URL = REPO_URL ? `${REPO_URL}/releases/latest` : null;
+const openReleases = () => RELEASES_URL && shell.openExternal(RELEASES_URL);
 // The portable exe can't replace itself; dev runs have nothing to update.
 const canAutoUpdate = app.isPackaged && !process.env.PORTABLE_EXECUTABLE_DIR;
 let update = { status: canAutoUpdate ? 'idle' : app.isPackaged ? 'unsupported' : 'dev', current: app.getVersion(), version: null, progress: 0, error: null };
@@ -200,7 +212,7 @@ function buildTrayMenu() {
       { type: 'separator' },
       {
         label: canAutoUpdate ? 'Check for updates' : 'Download the latest version',
-        click: () => (canAutoUpdate ? checkForUpdates() : shell.openExternal(RELEASES_URL)),
+        click: () => (canAutoUpdate ? checkForUpdates() : openReleases()),
       },
       {
         label: 'Quit',
@@ -223,7 +235,7 @@ async function boot() {
   ipcMain.handle('va:update-state', () => update);
   ipcMain.on('va:update-check', () => checkForUpdates());
   ipcMain.on('va:update-install', () => installUpdate());
-  ipcMain.on('va:update-download-page', () => shell.openExternal(RELEASES_URL));
+  ipcMain.on('va:update-download-page', () => openReleases());
   ipcMain.on('va:titlebar', (e, bg, fg) => {
     try {
       // Only the main window has a title bar overlay.

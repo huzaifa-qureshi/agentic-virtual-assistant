@@ -1,5 +1,8 @@
 /// <reference types="vite/client" />
 
+/** https://github.com/<owner>/<repo>, from package.json "repository" (see vite.config.ts). */
+declare const __VA_REPO_URL__: string;
+
 interface MiniTimerState {
   /** The mini timer window is on screen. */
   open: boolean;
